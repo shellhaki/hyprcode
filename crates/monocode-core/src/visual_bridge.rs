@@ -1,5 +1,6 @@
 //! Carries tool calls from an agent to the app, and serves the chart tools. No
 //! user MCP settings are changed. An agent can call only during a live turn.
+use crate::agent::AccessMode;
 use crate::toolbox::{self, Tool, SERVER};
 use crate::visual::{self, VisualDocument};
 use serde::{Deserialize, Serialize};
@@ -151,6 +152,8 @@ pub struct Call {
 }
 
 struct ActiveTurn {
+    access: AccessMode,
+    plan: bool,
     generation: u64,
     send: mpsc::SyncSender<Call>,
     /// Calls accepted in this turn, by tool.
@@ -162,6 +165,53 @@ struct SessionCapability {
     generation: u64,
     active: Option<ActiveTurn>,
     receipts: HashMap<String, (String, Option<Value>)>,
+}
+
+impl SessionCapability {
+    fn queue(
+        &mut self,
+        permissions: &toolbox::Permissions,
+        request_id: &str,
+        signature: String,
+        call: Call,
+    ) -> Result<(), String> {
+        let active = self
+            .active
+            .as_mut()
+            .filter(|active| active.generation == call.generation)
+            .ok_or("The session turn has ended")?;
+        // A concurrent retry may have reserved this request during validation.
+        if self.receipts.contains_key(request_id) {
+            return Err("The call is in progress; retry the same request id".into());
+        }
+        let tool = call.tool;
+        permissions.check(tool, active.access, active.plan)?;
+        if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
+            return Err(format!("This turn has reached its limit for {}", tool.name));
+        }
+        // Bound remembered receipts across a long-lived session. Pending
+        // requests are never evicted; older settled receipt ids may expire.
+        if self.receipts.len() >= 512 {
+            let expired = self
+                .receipts
+                .iter()
+                .find(|(_, (_, receipt))| receipt.is_some())
+                .map(|(key, _)| key.clone());
+            if let Some(expired) = expired {
+                self.receipts.remove(&expired);
+            } else {
+                return Err("Too many calls are waiting".into());
+            }
+        }
+        active
+            .send
+            .try_send(call)
+            .map_err(|_| "Too many calls are waiting")?;
+        *active.accepted.entry(tool.name).or_default() += 1;
+        self.receipts
+            .insert(request_id.to_owned(), (signature, None));
+        Ok(())
+    }
 }
 
 struct Hub {
@@ -233,7 +283,12 @@ impl Drop for Server {
 }
 
 impl Server {
+    #[cfg(test)]
     pub fn start(session: i64) -> Result<Self, String> {
+        Self::start_turn(session, AccessMode::ReadOnly, false)
+    }
+
+    pub fn start_turn(session: i64, access: AccessMode, plan: bool) -> Result<Self, String> {
         let hub = hub()?;
         let (send, calls) = mpsc::sync_channel(16);
         let (token, generation) = {
@@ -258,6 +313,8 @@ impl Server {
             }
             capability.generation = capability.generation.wrapping_add(1);
             capability.active = Some(ActiveTurn {
+                access,
+                plan,
                 generation: capability.generation,
                 send,
                 accepted: HashMap::new(),
@@ -410,45 +467,17 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
             let capability = sessions
                 .get_mut(&wire.session)
                 .ok_or("Invalid tool capability")?;
-            let active = capability
-                .active
-                .as_mut()
-                .filter(|active| active.generation == generation)
-                .ok_or("The session turn has ended")?;
-            // A concurrent retry may have reserved this request during validation.
-            if capability.receipts.contains_key(&wire.request_id) {
-                return Err("The call is in progress; retry the same request id".into());
-            }
-            if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
-                return Err(format!("This turn has reached its limit for {}", tool.name));
-            }
-            // Bound remembered receipts across a long-lived session. Pending
-            // requests are never evicted; older settled receipt ids may expire.
-            if capability.receipts.len() >= 512 {
-                let expired = capability
-                    .receipts
-                    .iter()
-                    .find(|(_, (_, receipt))| receipt.is_some())
-                    .map(|(key, _)| key.clone());
-                if let Some(expired) = expired {
-                    capability.receipts.remove(&expired);
-                } else {
-                    return Err("Too many calls are waiting".into());
-                }
-            }
-            active
-                .send
-                .try_send(Call {
+            capability.queue(
+                &toolbox::PERMISSIONS,
+                &wire.request_id,
+                signature,
+                Call {
                     tool,
                     input,
                     reply,
                     generation,
-                })
-                .map_err(|_| "Too many calls are waiting")?;
-            *active.accepted.entry(tool.name).or_default() += 1;
-            capability
-                .receipts
-                .insert(wire.request_id.clone(), (signature, None));
+                },
+            )?;
         }
         let started = Instant::now();
         let result = loop {
@@ -854,6 +883,44 @@ pub fn mcp_stdio() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_off_visual_show_keeps_the_next_chart_out_of_the_queue() {
+        let permissions = toolbox::Permissions::default();
+        let (send, calls) = mpsc::sync_channel(2);
+        let mut session = SessionCapability {
+            token: String::new(),
+            generation: 1,
+            active: Some(ActiveTurn {
+                access: AccessMode::FullAccess,
+                plan: false,
+                generation: 1,
+                send,
+                accepted: HashMap::new(),
+            }),
+            receipts: HashMap::new(),
+        };
+        let mut chart = |id: &str| {
+            let (tool, input) = prepare("visual_show", id, &input()).unwrap();
+            session.queue(
+                &permissions,
+                id,
+                String::new(),
+                Call {
+                    tool,
+                    input,
+                    reply: mpsc::channel().0,
+                    generation: 1,
+                },
+            )
+        };
+        chart("first").unwrap();
+        assert_eq!(calls.try_recv().unwrap().tool.name, "visual_show");
+        permissions.replace(HashMap::from([("visual_show".into(), "never".into())]));
+        assert!(chart("second").unwrap_err().contains("turned off"));
+        assert!(calls.try_recv().is_err());
+        assert!(!session.receipts.contains_key("second"));
+    }
 
     fn input() -> Value {
         json!({"source":"return () => visual.text('Hello');","title":"Hello","requestId":"test-request","id":"hello"})

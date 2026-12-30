@@ -575,7 +575,11 @@ fn run_turn_using(
         // This happens after configuration was persisted, and Settings' env is
         // transport-only, so credentials never enter saved conversation settings.
         let visual_bridge = if !settings.text_only && !raw_native_command {
-            Some(monocode_core::visual_bridge::Server::start(summary.id)?)
+            Some(monocode_core::visual_bridge::Server::start_turn(
+                summary.id,
+                settings.access,
+                settings.plan,
+            )?)
         } else {
             None
         };

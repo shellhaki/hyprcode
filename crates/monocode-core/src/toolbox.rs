@@ -3,6 +3,27 @@
 use crate::agent::AccessMode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{LazyLock, RwLock};
+
+pub static PERMISSIONS: LazyLock<Permissions> = LazyLock::new(Permissions::default);
+
+#[derive(Default)]
+pub struct Permissions(RwLock<HashMap<String, String>>);
+
+impl Permissions {
+    pub fn replace(&self, saved: HashMap<String, String>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = saved;
+    }
+
+    pub(crate) fn check(&self, tool: &Tool, access: AccessMode, plan: bool) -> Result<(), String> {
+        let saved = self.0.read().map_err(|_| "Tool permissions unavailable")?;
+        match decide(tool, &saved, access, plan) {
+            Verdict::Run => Ok(()),
+            Verdict::Ask => Err("This tool needs your approval, which is not available yet".into()),
+            Verdict::Refuse(reason) => Err(reason),
+        }
+    }
+}
 
 /// The tool server's name, as every agent sees it.
 pub const SERVER: &str = "hyprcode";
@@ -192,6 +213,37 @@ mod tests {
     fn saved(name: &str, value: &str) -> HashMap<String, String> {
         HashMap::from([(name.into(), value.into())])
     }
+    #[test]
+    fn never_stops_the_next_chart_in_the_same_turn() {
+        let permissions = Permissions::default();
+        let chart = find("visual_show").unwrap();
+        let call = || permissions.check(chart, AccessMode::FullAccess, false);
+        assert_eq!(call(), Ok(()));
+        permissions.replace(saved("visual_show", "never"));
+        assert!(call().unwrap_err().contains("turned off"));
+        permissions.replace(saved("visual_show", "ask"));
+        assert_eq!(
+            call().unwrap_err(),
+            "This tool needs your approval, which is not available yet"
+        );
+        permissions.replace(HashMap::new());
+        assert_eq!(call(), Ok(()));
+    }
+
+    #[test]
+    fn read_only_turn_blocks_a_changing_tool() {
+        let change = tool(ToolKind::Changes, Permission::Always);
+        let permissions = Permissions::default();
+        assert!(permissions
+            .check(&change, AccessMode::ReadOnly, false)
+            .unwrap_err()
+            .contains("read-only"));
+        assert!(permissions
+            .check(&change, AccessMode::FullAccess, true)
+            .unwrap_err()
+            .contains("planning"));
+    }
+
     fn refused(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Refuse(reason) if !reason.is_empty())
     }
