@@ -25,6 +25,15 @@ mod visual_discovery;
 mod visual_tests;
 use persistence::PendingSave;
 pub(crate) type Database = Arc<Mutex<Store>>;
+// Escape provider ids that would otherwise look like toolbox ids or escaped ids.
+pub(crate) fn agent_approval_id(id: String) -> String {
+    if id.starts_with("tool:") || id.starts_with("agent:") {
+        format!("agent:{id}")
+    } else {
+        id
+    }
+}
+
 struct TurnInput {
     summary: Session,
     prompt: String,
@@ -579,6 +588,7 @@ fn run_turn_using(
                 summary.id,
                 settings.access,
                 settings.plan,
+                cancel.clone(),
             )?)
         } else {
             None
@@ -626,7 +636,15 @@ fn run_turn_using(
                     .as_ref()
                     .map(|bridge| bridge.drain())
                     .unwrap_or_default();
-                if events.is_empty() && calls.is_empty() {
+                let (mut approvals, mut approvals_resolved) = visual_bridge
+                    .as_ref()
+                    .map(|bridge| bridge.approvals())
+                    .unwrap_or_default();
+                if events.is_empty()
+                    && calls.is_empty()
+                    && approvals.is_empty()
+                    && approvals_resolved.is_empty()
+                {
                     return Ok(());
                 }
                 let mut start = transcript.rows.len();
@@ -640,8 +658,9 @@ fn run_turn_using(
                 let mut background = None;
                 let mut task_steps = None;
                 let mut subagents = Vec::new();
-                let mut approvals = Vec::new();
-                let mut approvals_resolved = Vec::new();
+                if !approvals.is_empty() {
+                    status = "Waiting for approval".into();
+                }
                 let mut questions = Vec::new();
                 let mut questions_resolved = Vec::new();
                 let mut handoff = None;
@@ -854,13 +873,14 @@ fn run_turn_using(
                             context_changed = true;
                             pending.context_changed();
                         }
-                        Event::Approval(approval) => {
+                        Event::Approval(mut approval) => {
+                            approval.id = agent_approval_id(approval.id);
                             status = "Waiting for approval".into();
                             approvals.push(approval);
                             boundary = true;
                         }
                         Event::ApprovalResolved(id) => {
-                            approvals_resolved.push(id);
+                            approvals_resolved.push(agent_approval_id(id));
                             boundary = true;
                         }
                         Event::Question(question) => {
@@ -938,6 +958,7 @@ fn run_turn_using(
                 publication_result
             })
         });
+        drop(visual_bridge);
         if result.is_ok()
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {

@@ -58,18 +58,12 @@ impl Conversation {
         {
             return false;
         }
-        let Some(controls) = &self.controls else {
-            self.status = "The provider is no longer waiting for this approval".into();
-            cx.notify();
-            return false;
-        };
-        if controls
-            .send(Control {
-                id: request_id.to_owned(),
-                decision,
-            })
-            .is_err()
-        {
+        if !route_approval(
+            request_id,
+            decision,
+            self.controls.as_ref(),
+            |id, decision| monocode_core::visual_bridge::answer(self.summary.id, id, decision),
+        ) {
             self.status = "The provider is no longer waiting for this approval".into();
             cx.notify();
             return false;
@@ -87,5 +81,52 @@ impl Conversation {
         cx.emit(SessionChanged);
         cx.notify();
         true
+    }
+}
+
+fn route_approval(
+    id: &str,
+    decision: Decision,
+    controls: Option<&std::sync::mpsc::Sender<Control>>,
+    tool: impl FnOnce(&str, Decision) -> bool,
+) -> bool {
+    if id.starts_with("tool:") {
+        return tool(id, decision);
+    }
+    controls.is_some_and(|sender| {
+        sender
+            .send(Control {
+                id: id.strip_prefix("agent:").unwrap_or(id).into(),
+                decision,
+            })
+            .is_ok()
+    })
+}
+
+#[test]
+fn tool_and_agent_approvals_never_cross_channels() {
+    let (send, receive) = std::sync::mpsc::channel();
+    for raw in ["normal", "tool:one", "agent:tool:one"] {
+        let id = crate::runtime::agent_approval_id(raw.into());
+        assert!(route_approval(
+            &id,
+            Decision::Allow,
+            Some(&send),
+            |_, _| panic!()
+        ));
+        let control = receive.try_recv().unwrap();
+        assert_eq!(control.id, raw);
+        assert!(matches!(control.decision, Decision::Allow));
+    }
+    for accepted in [true, false] {
+        assert_eq!(
+            route_approval("tool:one", Decision::Deny, Some(&send), |id, decision| {
+                assert_eq!(id, "tool:one");
+                assert!(matches!(decision, Decision::Deny));
+                accepted
+            }),
+            accepted
+        );
+        assert!(receive.try_recv().is_err());
     }
 }

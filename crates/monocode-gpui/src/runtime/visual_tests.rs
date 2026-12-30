@@ -188,3 +188,141 @@ for line in sys.stdin:
         "Transport capabilities must not be persisted"
     );
 }
+
+#[test]
+fn visual_approval_denies_then_allows_over_the_socket() {
+    use monocode_core::{agent::Decision, toolbox::PERMISSIONS, visual_bridge};
+    use std::time::Instant;
+
+    // GPUI tests run serially in their own process. This is its only permission writer.
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PERMISSIONS.replace(Default::default());
+        }
+    }
+    let _restore = Restore;
+    PERMISSIONS.replace([("visual_show".into(), "ask".into())].into());
+
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "monocode-visual-approval-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    std::fs::create_dir_all(&fixture.0).unwrap();
+    let binary = fixture.0.join("mock-provider");
+    std::fs::write(
+        &binary,
+        r#"#!/usr/bin/env python3
+import json, os, signal, socket, sys
+signal.alarm(15)
+def send(value):
+    print(json.dumps(value), flush=True)
+def show(name):
+    address, port = os.environ['MONOCODE_VISUAL_ENDPOINT'].rsplit(':', 1)
+    with socket.create_connection((address, int(port)), timeout=5) as connection:
+        request = {
+            'session': int(os.environ['MONOCODE_VISUAL_SESSION']),
+            'token': os.environ['MONOCODE_VISUAL_TOKEN'],
+            'request_id': name, 'tool': 'visual_show',
+            'input': {'id': name, 'source': 'return () => visual.text("Hello");'}
+        }
+        connection.sendall((json.dumps(request) + '\n').encode())
+        return json.loads(connection.makefile('rb').readline())
+for line in sys.stdin:
+    value = json.loads(line)
+    if value.get('id') == 1:
+        send({'id': 1, 'result': {}})
+    elif value.get('id') == 2:
+        send({'id': 2, 'result': {'thread': {'id': 'visual-approval-test'}}})
+    elif value.get('id') == 3:
+        assert value['method'] == 'turn/start'
+        denied = show('first')
+        allowed = show('second')
+        with open('replies.json', 'w') as output:
+            json.dump([denied, allowed], output)
+        send({'method': 'turn/completed', 'params': {'turn': {'status': 'completed'}}})
+        break
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let store = Store::open_monocode(&fixture.0.join("sessions.db")).unwrap();
+    let summary = store.create("codex", fixture.0.to_str().unwrap()).unwrap();
+    let session = summary.id;
+    let store = Arc::new(Mutex::new(store));
+    let worker_store = store.clone();
+    let (updates, receive) = async_channel::bounded(64);
+    let (_controls, control_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        run_turn_using(
+            TurnInput {
+                summary,
+                prompt: "Show two charts".into(),
+                settings: Settings::default(),
+            },
+            control_rx,
+            worker_store,
+            Arc::new(AtomicBool::new(false)),
+            updates,
+            |_| Some(binary),
+        );
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let pause = || {
+        assert!(Instant::now() < deadline, "Visual approval turn timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut ids = Vec::new();
+    let mut resolved = Vec::new();
+    let status = loop {
+        assert!(Instant::now() < deadline, "No final turn update");
+        let update = match receive.try_recv() {
+            Ok(update) => update,
+            Err(async_channel::TryRecvError::Empty) => {
+                pause();
+                continue;
+            }
+            Err(async_channel::TryRecvError::Closed) => panic!("Missing final turn update"),
+        };
+        resolved.extend(update.approvals_resolved);
+        for card in update.approvals {
+            assert!(card.id.starts_with("tool:"));
+            let decision = match ids.len() {
+                0 => Decision::Deny,
+                1 => {
+                    assert_ne!(card.id, ids[0]);
+                    let saved = store.lock().unwrap().load(session).unwrap();
+                    assert!(!saved.rows.iter().any(|row| row.role == "visual"));
+                    Decision::Allow
+                }
+                _ => panic!("Unexpected approval"),
+            };
+            assert!(visual_bridge::answer(session, &card.id, decision));
+            ids.push(card.id);
+        }
+        if update.finished {
+            break update.status;
+        }
+    };
+    while !worker.is_finished() {
+        pause();
+    }
+    worker.join().unwrap();
+    assert_eq!(status, "Ready");
+    assert_eq!(ids.len(), 2);
+    assert!(resolved.contains(&ids[0]));
+    let replies: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.0.join("replies.json")).unwrap()).unwrap();
+    assert_eq!(replies[0]["ok"], false);
+    assert!(replies[0]["error"].as_str().unwrap().contains("denied"));
+    assert_eq!(replies[1]["ok"], true);
+    assert_eq!(replies[1]["result"]["saved"], true);
+    let saved = store.lock().unwrap().load(session).unwrap();
+    let mut charts = saved.rows.iter().filter(|row| row.role == "visual");
+    let chart: monocode_core::visual::VisualDocument =
+        serde_json::from_str(&charts.next().unwrap().text).unwrap();
+    assert_eq!(chart.id, "second");
+    assert!(charts.next().is_none());
+}

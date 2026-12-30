@@ -15,12 +15,16 @@ impl Permissions {
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = saved;
     }
 
-    pub(crate) fn check(&self, tool: &Tool, access: AccessMode, plan: bool) -> Result<(), String> {
+    pub(crate) fn check(
+        &self,
+        tool: &Tool,
+        access: AccessMode,
+        plan: bool,
+    ) -> Result<Verdict, String> {
         let saved = self.0.read().map_err(|_| "Tool permissions unavailable")?;
         match decide(tool, &saved, access, plan) {
-            Verdict::Run => Ok(()),
-            Verdict::Ask => Err("This tool needs your approval, which is not available yet".into()),
             Verdict::Refuse(reason) => Err(reason),
+            verdict => Ok(verdict),
         }
     }
 }
@@ -218,16 +222,13 @@ mod tests {
         let permissions = Permissions::default();
         let chart = find("visual_show").unwrap();
         let call = || permissions.check(chart, AccessMode::FullAccess, false);
-        assert_eq!(call(), Ok(()));
+        assert_eq!(call(), Ok(Verdict::Run));
         permissions.replace(saved("visual_show", "never"));
         assert!(call().unwrap_err().contains("turned off"));
         permissions.replace(saved("visual_show", "ask"));
-        assert_eq!(
-            call().unwrap_err(),
-            "This tool needs your approval, which is not available yet"
-        );
+        assert_eq!(call(), Ok(Verdict::Ask));
         permissions.replace(HashMap::new());
-        assert_eq!(call(), Ok(()));
+        assert_eq!(call(), Ok(Verdict::Run));
     }
 
     #[test]

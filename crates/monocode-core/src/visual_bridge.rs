@@ -1,18 +1,18 @@
 //! Carries tool calls from an agent to the app, and serves the chart tools. No
 //! user MCP settings are changed. An agent can call only during a live turn.
-use crate::agent::AccessMode;
+use crate::agent::{AccessMode, Approval, Decision};
 use crate::toolbox::{self, Tool, SERVER};
 use crate::visual::{self, VisualDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -143,6 +143,7 @@ struct Wire {
 }
 
 /// A checked call, waiting for the turn to run it and answer.
+#[derive(Clone)]
 pub struct Call {
     pub tool: &'static Tool,
     /// Complete and valid for the tool. For `visual_show`, a `VisualDocument`.
@@ -151,7 +152,38 @@ pub struct Call {
     generation: u64,
 }
 
+const MAX_WAITING: usize = 8;
+const RETRY: &str = "The user has not answered yet. Call again with the same requestId.";
+
+struct Pending {
+    id: String,
+    request: String,
+    signature: String,
+    tool: &'static Tool,
+    detail: Option<String>,
+    expires: Instant,
+    answer: Option<Result<(), String>>,
+}
+
+struct Wait {
+    started: Instant,
+    slot: Option<Arc<()>>,
+}
+
+impl Wait {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            slot: None,
+        }
+    }
+}
+
 struct ActiveTurn {
+    cancel: Arc<AtomicBool>,
+    pending: Vec<Pending>,
+    resolved: Vec<String>,
+    waiters: Arc<()>,
     access: AccessMode,
     plan: bool,
     generation: u64,
@@ -160,7 +192,38 @@ struct ActiveTurn {
     accepted: HashMap<&'static str, usize>,
 }
 
+impl ActiveTurn {
+    fn expire(&mut self, now: Instant) {
+        for card in &mut self.pending {
+            if card.answer.is_none() && now >= card.expires {
+                card.answer = Some(Err("Tool approval expired".into()));
+                card.detail = None;
+                self.resolved.push(card.id.clone());
+            }
+        }
+    }
+
+    fn updates(&mut self, now: Instant) -> (Vec<Approval>, Vec<String>) {
+        self.expire(now);
+        let cards = self
+            .pending
+            .iter_mut()
+            .filter_map(|card| {
+                let detail = card.detail.take()?;
+                Some(Approval {
+                    id: card.id.clone(),
+                    title: card.tool.title.into(),
+                    detail,
+                    can_remember: true,
+                })
+            })
+            .collect();
+        (cards, std::mem::take(&mut self.resolved))
+    }
+}
+
 struct SessionCapability {
+    remembered: HashSet<&'static str>,
     token: String,
     generation: u64,
     active: Option<ActiveTurn>,
@@ -168,26 +231,112 @@ struct SessionCapability {
 }
 
 impl SessionCapability {
+    fn answer(
+        &mut self,
+        permissions: &toolbox::Permissions,
+        id: &str,
+        decision: Decision,
+        now: Instant,
+    ) -> bool {
+        let Some(turn) = self
+            .active
+            .as_mut()
+            .filter(|t| !t.cancel.load(Ordering::Relaxed))
+        else {
+            return false;
+        };
+        turn.expire(now);
+        let Some(card) = turn
+            .pending
+            .iter_mut()
+            .find(|c| c.id == id && c.answer.is_none())
+        else {
+            return false;
+        };
+        let result = match decision {
+            Decision::Deny => Err("The user denied this tool call".into()),
+            Decision::Allow | Decision::Session => permissions
+                .check(card.tool, turn.access, turn.plan)
+                .map(|_| {
+                    if matches!(decision, Decision::Session) {
+                        self.remembered.insert(card.tool.name);
+                    }
+                }),
+            _ => return false,
+        };
+        card.answer = Some(result);
+        card.detail = None;
+        turn.resolved.push(card.id.clone());
+        true
+    }
+
     fn queue(
         &mut self,
         permissions: &toolbox::Permissions,
-        request_id: &str,
-        signature: String,
-        call: Call,
-    ) -> Result<(), String> {
+        wire: &Wire,
+        signature: &str,
+        call: &Call,
+        wait: &mut Wait,
+        now: Instant,
+    ) -> Result<bool, String> {
+        let request_id = wire.request_id.as_str();
         let active = self
             .active
             .as_mut()
-            .filter(|active| active.generation == call.generation)
+            .filter(|active| {
+                active.generation == call.generation && !active.cancel.load(Ordering::Relaxed)
+            })
             .ok_or("The session turn has ended")?;
         // A concurrent retry may have reserved this request during validation.
         if self.receipts.contains_key(request_id) {
             return Err("The call is in progress; retry the same request id".into());
         }
         let tool = call.tool;
-        permissions.check(tool, active.access, active.plan)?;
-        if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
+        active.expire(now);
+        let verdict = permissions.check(tool, active.access, active.plan)?;
+        let existing = active.pending.iter().position(|c| c.request == request_id);
+        if wait.slot.is_some() && now.duration_since(wait.started) >= Duration::from_secs(45) {
+            return Err(RETRY.into());
+        }
+        if let Some(index) = existing {
+            let card = &active.pending[index];
+            if card.signature != signature {
+                return Err("Request id already used for another call".into());
+            }
+            if let Some(answer) = &card.answer {
+                answer.clone()?;
+            }
+        } else if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
             return Err(format!("This turn has reached its limit for {}", tool.name));
+        }
+        let needs_answer = existing.map_or(
+            verdict == toolbox::Verdict::Ask && !self.remembered.contains(tool.name),
+            |i| active.pending[i].answer.is_none(),
+        );
+        if needs_answer {
+            // One strong reference belongs to the turn, one to each waiting connection.
+            if wait.slot.is_none() {
+                if Arc::strong_count(&active.waiters) > MAX_WAITING {
+                    return Err("Too many calls are waiting".into());
+                }
+                wait.slot = Some(active.waiters.clone());
+            }
+            if existing.is_none() {
+                if active.pending.iter().filter(|c| c.answer.is_none()).count() >= MAX_WAITING {
+                    return Err("Too many calls are waiting".into());
+                }
+                active.pending.push(Pending {
+                    id: format!("tool:{:032x}", rand::random::<u128>()),
+                    request: request_id.into(),
+                    signature: signature.into(),
+                    tool,
+                    detail: Some(wire.input.to_string()),
+                    expires: now + Duration::from_secs(600),
+                    answer: None,
+                });
+                *active.accepted.entry(tool.name).or_default() += 1;
+            }
+            return Ok(false);
         }
         // Bound remembered receipts across a long-lived session. Pending
         // requests are never evicted; older settled receipt ids may expire.
@@ -205,12 +354,16 @@ impl SessionCapability {
         }
         active
             .send
-            .try_send(call)
+            .try_send(call.clone())
             .map_err(|_| "Too many calls are waiting")?;
-        *active.accepted.entry(tool.name).or_default() += 1;
+        if let Some(index) = existing {
+            active.pending.remove(index);
+        } else {
+            *active.accepted.entry(tool.name).or_default() += 1;
+        }
         self.receipts
-            .insert(request_id.to_owned(), (signature, None));
-        Ok(())
+            .insert(request_id.to_owned(), (signature.into(), None));
+        Ok(true)
     }
 }
 
@@ -219,14 +372,20 @@ struct Hub {
     sessions: Mutex<HashMap<i64, SessionCapability>>,
 }
 
+struct Connection(Arc<AtomicUsize>);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+static HUB: Mutex<Option<Arc<Hub>>> = Mutex::new(None);
+
 /// One process-owned listener serves stable session capabilities. Only the
 /// currently attached turn receiver can accept a call.
 fn hub() -> Result<Arc<Hub>, String> {
-    static HUB: OnceLock<Mutex<Option<Arc<Hub>>>> = OnceLock::new();
-    let mut slot = HUB
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| "HyprCode tools unavailable")?;
+    let mut slot = HUB.lock().map_err(|_| "HyprCode tools unavailable")?;
     if let Some(hub) = &*slot {
         return Ok(hub.clone());
     }
@@ -251,10 +410,9 @@ fn hub() -> Result<Arc<Hub>, String> {
                 continue;
             }
             let owner = owner.clone();
-            let connections = connections.clone();
+            let connection = Connection(connections.clone());
             std::thread::spawn(move || {
-                let _ = serve(stream, &owner);
-                connections.fetch_sub(1, Ordering::Relaxed);
+                let _ = serve(stream, &owner, Some(connection));
             });
         }
     });
@@ -285,10 +443,15 @@ impl Drop for Server {
 impl Server {
     #[cfg(test)]
     pub fn start(session: i64) -> Result<Self, String> {
-        Self::start_turn(session, AccessMode::ReadOnly, false)
+        Self::start_turn(session, AccessMode::ReadOnly, false, Arc::default())
     }
 
-    pub fn start_turn(session: i64, access: AccessMode, plan: bool) -> Result<Self, String> {
+    pub fn start_turn(
+        session: i64,
+        access: AccessMode,
+        plan: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         let hub = hub()?;
         let (send, calls) = mpsc::sync_channel(16);
         let (token, generation) = {
@@ -299,6 +462,7 @@ impl Server {
             let capability = sessions
                 .entry(session)
                 .or_insert_with(|| SessionCapability {
+                    remembered: HashSet::new(),
                     token: format!(
                         "{:032x}{:032x}",
                         rand::random::<u128>(),
@@ -313,6 +477,10 @@ impl Server {
             }
             capability.generation = capability.generation.wrapping_add(1);
             capability.active = Some(ActiveTurn {
+                cancel,
+                pending: Vec::new(),
+                resolved: Vec::new(),
+                waiters: Arc::new(()),
                 access,
                 plan,
                 generation: capability.generation,
@@ -340,6 +508,18 @@ impl Server {
                 executable.to_string_lossy().into_owned(),
             ),
         ])
+    }
+
+    pub fn approvals(&self) -> (Vec<Approval>, Vec<String>) {
+        let Ok(mut sessions) = self.hub.sessions.lock() else {
+            return Default::default();
+        };
+        sessions
+            .get_mut(&self.session)
+            .and_then(|s| s.active.as_mut())
+            .filter(|turn| turn.generation == self.generation)
+            .map(|turn| turn.updates(Instant::now()))
+            .unwrap_or_default()
     }
 
     pub fn drain(&self) -> Vec<Call> {
@@ -382,6 +562,18 @@ fn valid_document(document: &VisualDocument) -> Result<(), String> {
     Ok(())
 }
 
+pub fn answer(session: i64, id: &str, decision: Decision) -> bool {
+    let Some(owner) = HUB.lock().ok().and_then(|hub| hub.clone()) else {
+        return false;
+    };
+    let Ok(mut sessions) = owner.sessions.lock() else {
+        return false;
+    };
+    sessions
+        .get_mut(&session)
+        .is_some_and(|s| s.answer(&toolbox::PERMISSIONS, id, decision, Instant::now()))
+}
+
 fn active_generation(hub: &Hub, session: i64) -> Option<u64> {
     hub.sessions
         .lock()
@@ -389,10 +581,15 @@ fn active_generation(hub: &Hub, session: i64) -> Option<u64> {
         .get(&session)?
         .active
         .as_ref()
+        .filter(|turn| !turn.cancel.load(Ordering::Relaxed))
         .map(|active| active.generation)
 }
 
-fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
+fn serve(
+    mut stream: TcpStream,
+    hub: &Hub,
+    mut connection: Option<Connection>,
+) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
@@ -459,26 +656,35 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         let generation = generation.ok_or("HyprCode tools need a running turn")?;
         let (tool, input) = prepare(&wire.tool, &wire.request_id, &wire.input)?;
         let (reply, result) = mpsc::channel();
-        {
-            let mut sessions = hub
+        let call = Call {
+            tool,
+            input,
+            reply,
+            generation,
+        };
+        let mut wait = Wait::new(Instant::now());
+        loop {
+            let queued = hub
                 .sessions
                 .lock()
-                .map_err(|_| "HyprCode session unavailable")?;
-            let capability = sessions
+                .map_err(|_| "HyprCode session unavailable")?
                 .get_mut(&wire.session)
-                .ok_or("Invalid tool capability")?;
-            capability.queue(
-                &toolbox::PERMISSIONS,
-                &wire.request_id,
-                signature,
-                Call {
-                    tool,
-                    input,
-                    reply,
-                    generation,
-                },
-            )?;
+                .ok_or("Invalid tool capability")?
+                .queue(
+                    &toolbox::PERMISSIONS,
+                    &wire,
+                    &signature,
+                    &call,
+                    &mut wait,
+                    Instant::now(),
+                )?;
+            if queued {
+                break;
+            }
+            connection.take();
+            std::thread::sleep(Duration::from_millis(25));
         }
+        drop(call);
         let started = Instant::now();
         let result = loop {
             if active_generation(hub, wire.session) != Some(generation) {
@@ -609,7 +815,7 @@ fn call_tool(
     let mut stream =
         TcpStream::connect_timeout(&endpoint, Duration::from_secs(3)).map_err(|e| e.to_string())?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(35)))
+        .set_read_timeout(Some(Duration::from_secs(80)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
@@ -627,6 +833,9 @@ fn call_tool(
     let response: Value = serde_json::from_str(&response)
         .map_err(|_| "HyprCode closed the call without a response")?;
     if response["ok"] != true {
+        if response["error"] == RETRY {
+            return Err(format!("{RETRY} requestId: {}", wire.request_id));
+        }
         return Err(response["error"]
             .as_str()
             .unwrap_or("The call failed")
@@ -884,14 +1093,17 @@ pub fn mcp_stdio() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn turning_off_visual_show_keeps_the_next_chart_out_of_the_queue() {
-        let permissions = toolbox::Permissions::default();
+    fn chat() -> (SessionCapability, mpsc::Receiver<Call>) {
         let (send, calls) = mpsc::sync_channel(2);
-        let mut session = SessionCapability {
+        let session = SessionCapability {
+            remembered: HashSet::new(),
             token: String::new(),
             generation: 1,
             active: Some(ActiveTurn {
+                cancel: Arc::default(),
+                pending: Vec::new(),
+                resolved: Vec::new(),
+                waiters: Arc::new(()),
                 access: AccessMode::FullAccess,
                 plan: false,
                 generation: 1,
@@ -900,26 +1112,238 @@ mod tests {
             }),
             receipts: HashMap::new(),
         };
-        let mut chart = |id: &str| {
-            let (tool, input) = prepare("visual_show", id, &input()).unwrap();
-            session.queue(
-                &permissions,
-                id,
-                String::new(),
-                Call {
-                    tool,
-                    input,
-                    reply: mpsc::channel().0,
-                    generation: 1,
-                },
-            )
-        };
-        chart("first").unwrap();
+        (session, calls)
+    }
+
+    fn asking() -> toolbox::Permissions {
+        let permissions = toolbox::Permissions::default();
+        permissions.replace(HashMap::from([("visual_show".into(), "ask".into())]));
+        permissions
+    }
+
+    fn poll(
+        session: &mut SessionCapability,
+        permissions: &toolbox::Permissions,
+        id: &str,
+        wait: &mut Wait,
+        now: Instant,
+    ) -> Result<bool, String> {
+        let wire = request(id);
+        let (tool, input) = prepare(&wire.tool, id, &wire.input).unwrap();
+        session.queue(
+            permissions,
+            &wire,
+            "same input",
+            &Call {
+                tool,
+                input,
+                reply: mpsc::channel().0,
+                generation: 1,
+            },
+            wait,
+            now,
+        )
+    }
+
+    #[test]
+    fn turning_off_visual_show_keeps_the_next_chart_out_of_the_queue() {
+        let permissions = toolbox::Permissions::default();
+        let (mut session, calls) = chat();
+        let now = Instant::now();
+        let mut chart = |id: &str| poll(&mut session, &permissions, id, &mut Wait::new(now), now);
+        assert_eq!(chart("first"), Ok(true));
         assert_eq!(calls.try_recv().unwrap().tool.name, "visual_show");
         permissions.replace(HashMap::from([("visual_show".into(), "never".into())]));
         assert!(chart("second").unwrap_err().contains("turned off"));
         assert!(calls.try_recv().is_err());
         assert!(!session.receipts.contains_key("second"));
+    }
+
+    #[test]
+    fn two_cards_allow_once_and_deny_independently() {
+        let (mut chat, calls) = chat();
+        let permissions = asking();
+        let now = Instant::now();
+        let mut a = Wait::new(now);
+        let mut b = Wait::new(now);
+        assert_eq!(poll(&mut chat, &permissions, "a", &mut a, now), Ok(false));
+        assert_eq!(poll(&mut chat, &permissions, "b", &mut b, now), Ok(false));
+        let (cards, _) = chat.active.as_mut().unwrap().updates(now);
+        assert_eq!(cards.len(), 2);
+        assert!(cards[0].id.starts_with("tool:"));
+        assert_ne!(cards[0].id, cards[1].id);
+        assert_eq!(cards[0].title, toolbox::find("visual_show").unwrap().title);
+        assert_eq!(cards[0].detail, input().to_string());
+        let mut changed = request("a");
+        changed.input["title"] = json!("Other");
+        let call = Call {
+            tool: toolbox::find("visual_show").unwrap(),
+            input: changed.input.clone(),
+            reply: mpsc::channel().0,
+            generation: 1,
+        };
+        assert!(chat
+            .queue(
+                &permissions,
+                &changed,
+                "different",
+                &call,
+                &mut Wait::new(now),
+                now
+            )
+            .unwrap_err()
+            .contains("another call"));
+        assert!(chat.answer(&permissions, &cards[1].id, Decision::Deny, now));
+        assert!(chat.answer(&permissions, &cards[0].id, Decision::Allow, now));
+        assert!(poll(&mut chat, &permissions, "b", &mut b, now)
+            .unwrap_err()
+            .contains("denied"));
+        assert_eq!(poll(&mut chat, &permissions, "a", &mut a, now), Ok(true));
+        assert!(poll(&mut chat, &permissions, "a", &mut a, now).is_err());
+        assert_eq!(calls.try_iter().count(), 1);
+        assert_eq!(
+            poll(&mut chat, &permissions, "c", &mut Wait::new(now), now),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn retry_after_45_seconds_reuses_the_card_even_if_answered_between_calls() {
+        let (mut chat, calls) = chat();
+        let permissions = asking();
+        let mut now = Instant::now();
+        for between in [true, false] {
+            let id = if between { "a" } else { "b" };
+            let mut wait = Wait::new(now);
+            assert_eq!(poll(&mut chat, &permissions, id, &mut wait, now), Ok(false));
+            let card = chat.active.as_mut().unwrap().updates(now).0.remove(0);
+            now += Duration::from_secs(45);
+            assert_eq!(
+                poll(&mut chat, &permissions, id, &mut wait, now),
+                Err(RETRY.into())
+            );
+            drop(wait);
+            let mut retry = Wait::new(now);
+            if !between {
+                assert_eq!(
+                    poll(&mut chat, &permissions, id, &mut retry, now),
+                    Ok(false)
+                );
+            }
+            assert!(chat.active.as_mut().unwrap().updates(now).0.is_empty());
+            assert!(chat.answer(&permissions, &card.id, Decision::Allow, now));
+            assert!(calls.try_recv().is_err());
+            assert_eq!(poll(&mut chat, &permissions, id, &mut retry, now), Ok(true));
+            assert_eq!(calls.try_iter().count(), 1);
+        }
+    }
+
+    #[test]
+    fn ten_minutes_stop_turn_end_and_never_refuse() {
+        for reason in ["expired", "stop", "end", "never"] {
+            let (mut chat, calls) = chat();
+            let permissions = asking();
+            let mut now = Instant::now();
+            let mut wait = Wait::new(now);
+            assert_eq!(
+                poll(&mut chat, &permissions, "a", &mut wait, now),
+                Ok(false)
+            );
+            let turn = chat.active.as_mut().unwrap();
+            let card = turn.updates(now).0.remove(0);
+            match reason {
+                "expired" => {
+                    now += Duration::from_secs(600);
+                    assert_eq!(turn.updates(now).1, std::slice::from_ref(&card.id));
+                    wait = Wait::new(now);
+                }
+                "stop" => turn.cancel.store(true, Ordering::Relaxed),
+                "end" => chat.active = None,
+                _ => permissions.replace(HashMap::from([("visual_show".into(), "never".into())])),
+            }
+            assert_eq!(
+                chat.answer(&permissions, &card.id, Decision::Session, now),
+                reason == "never"
+            );
+            assert!(chat.remembered.is_empty());
+            if reason == "never" {
+                permissions.replace(HashMap::new());
+            }
+            assert!(poll(&mut chat, &permissions, "a", &mut wait, now).is_err());
+            assert!(calls.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn session_grant_is_only_for_this_tool_in_this_chat() {
+        let (mut first, calls) = chat();
+        let (mut other, _other_calls) = chat();
+        let permissions = asking();
+        let now = Instant::now();
+        let mut wait = Wait::new(now);
+        assert_eq!(
+            poll(&mut first, &permissions, "a", &mut wait, now),
+            Ok(false)
+        );
+        let card = first.active.as_mut().unwrap().updates(now).0.remove(0);
+        assert!(!other.answer(&permissions, &card.id, Decision::Session, now));
+        assert!(first.answer(&permissions, &card.id, Decision::Session, now));
+        assert_eq!(
+            poll(&mut first, &permissions, "a", &mut wait, now),
+            Ok(true)
+        );
+        assert_eq!(calls.try_iter().count(), 1);
+        assert_eq!(first.remembered, HashSet::from(["visual_show"]));
+        let (next, next_calls) = chat();
+        first.active = next.active;
+        assert_eq!(
+            poll(&mut first, &permissions, "b", &mut Wait::new(now), now),
+            Ok(true)
+        );
+        assert!(next_calls.try_recv().is_ok());
+        assert_eq!(
+            poll(&mut other, &permissions, "b", &mut Wait::new(now), now),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn full_waiting_and_execution_queues_refuse() {
+        let (mut chat, calls) = chat();
+        let permissions = asking();
+        let now = Instant::now();
+        let mut waits = Vec::new();
+        for i in 0..8 {
+            let mut wait = Wait::new(now);
+            assert_eq!(
+                poll(&mut chat, &permissions, &i.to_string(), &mut wait, now),
+                Ok(false)
+            );
+            waits.push(wait);
+        }
+        assert!(poll(&mut chat, &permissions, "0", &mut Wait::new(now), now).is_err());
+        drop(waits);
+        assert!(poll(&mut chat, &permissions, "9", &mut Wait::new(now), now).is_err());
+        assert!(calls.try_recv().is_err());
+        permissions.replace(HashMap::new());
+        for id in ["a", "b"] {
+            assert_eq!(
+                poll(&mut chat, &permissions, id, &mut Wait::new(now), now),
+                Ok(true)
+            );
+        }
+        assert!(poll(&mut chat, &permissions, "c", &mut Wait::new(now), now).is_err());
+        assert_eq!(calls.try_iter().count(), 2);
+    }
+
+    fn request(id: &str) -> Wire {
+        Wire {
+            session: 1,
+            token: String::new(),
+            request_id: id.into(),
+            tool: "visual_show".into(),
+            input: input(),
+        }
     }
 
     fn input() -> Value {
