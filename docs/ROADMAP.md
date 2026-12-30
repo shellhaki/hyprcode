@@ -105,7 +105,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Done when: a session on a Linux machine survives closing the laptop app.
 - [ ] **3.5 Release.** Needs 2.1 to 2.7, 3.1 to 3.4, and 3.6 to 3.9. Mac and Linux, installed with one `curl` command, then make the source public.
   Apple notarization comes later. Until then the page offers the command, not a Mac download: a browser download that is not notarized gets blocked by macOS.
-  Also: set `REPOSITORY` and `WEBSITE` in `links.rs`, choose our own version number (the app still says 0.16.0, which picks the remote host package until 2.6), write `crates/monocode-gpui/CHANGELOG.md`, and remove `.github/workflows/release.yml`: a `v*` tag there still builds the old MonoCode app.
+  Also: set `REPOSITORY` and `WEBSITE` in `links.rs`, choose our own version number (the app still says 0.16.0, which picks the remote host package until 2.6), write `crates/monocode-gpui/CHANGELOG.md`. GitHub already builds every change for macOS, Linux and Windows (`.github/workflows/native.yml`).
   Done when: a clean Mac and a clean Linux desktop install and open it, and a secrets scan of the full Git history is clean.
 
 - [ ] **3.6 Live task steps.** The owner likes how Claude Code shows its steps. The base has a task list, but it scrolls away with the chat and the mark for the current step does not move.

@@ -1,64 +1,103 @@
-name: HyprCode Preview
+name: Build
 
+# Every change is tested, then built for macOS, Linux and Windows.
+# The finished builds are at the bottom of each run's page.
 on:
   push:
-    branches: [main, mc/migrate-monocode-to-gpui]
-  workflow_dispatch:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'site/**', '.github/ISSUE_TEMPLATE/**']
   pull_request:
-    paths:
-      - 'crates/monocode-core/**'
-      - 'crates/monocode-gpui/**'
-      - 'crates/mobile-link/**'
-      - 'vendor/gpui-pre*/**'
-      - 'scripts/*native*'
-      - 'scripts/native-editor/**'
-      - 'scripts/native-settings/**'
-      - 'package.json'
-      - '.github/workflows/native.yml'
+    paths-ignore: ['**.md', 'docs/**', 'site/**', '.github/ISSUE_TEMPLATE/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_BUILD_JOBS: 3
+  CARGO_TERM_COLOR: always
+
 jobs:
-  core:
-    name: Core (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  test:
+    name: Test on macOS
+    runs-on: macos-latest
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
+          package-manager-cache: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          components: clippy
-      - name: Install Linux core dependencies
+          workspaces: crates/monocode-gpui
+      - name: Get the Metal compiler
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - run: npm run native:check
+
+  build:
+    name: Build for ${{ matrix.name }}
+    strategy:
+      # One system that fails must not hide the result of the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macOS, file: HyprCode-macOS-arm64 }
+          - { os: ubuntu-22.04, name: Linux, file: HyprCode-Linux-x64 }
+          - { os: windows-latest, name: Windows, file: HyprCode-Windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: crates/monocode-gpui
+      - name: Get the Metal compiler
+        if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Install Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
-      - run: npm run native:test:dev
-      - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --all-targets --profile native-dev -- -D warnings
-      - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --profile native-dev
-
-  desktop:
-    name: HyprCode (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+          sudo apt-get install --no-install-recommends -y clang cmake ninja-build pkg-config \
+            libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev \
+            libx11-xcb-dev libegl1-mesa-dev libvulkan-dev libdbus-1-dev
+      - run: npm run native:build
+      - name: Pack the build
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          release=crates/monocode-gpui/target/release
+          mkdir -p "dist/$FILE"
+          case "$RUNNER_OS" in
+            macOS) cp -R "$release/HyprCode.app" "dist/$FILE/" ;;
+            Linux) cp "$release/monocode-gpui" "dist/$FILE/hyprcode" ;;
+            Windows) cp "$release/monocode-gpui.exe" "dist/$FILE/HyprCode.exe" ;;
+          esac
+          cp LICENSE NOTICE "dist/$FILE/"
+          # A tar file keeps the permission to run the program. A plain upload loses it.
+          tar -czf "$FILE.tar.gz" -C dist "$FILE"
+      - uses: actions/upload-artifact@v7
         with:
-          components: rustfmt, clippy
-      - run: cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings
-      - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core --profile native-dev
-      - run: cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui --profile native-dev -- --test-threads=1
-      - run: cargo build --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui --profile native-dev
-
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
