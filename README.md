@@ -22,12 +22,6 @@ HyprCode drives the agents you already have, with the subscriptions you already 
 
 Every agent gets a lane. The one you are in is wide. The others stay beside it as narrow strips that show what they do, and what they ask you.
 
-<p align="center">
-  <img src="docs/images/lanes.webp" width="1000" alt="Recording: lanes grow and shrink as different chats are opened, and a waiting command is allowed from its strip">
-</p>
-
-<p align="center"><sub>Recorded from the app with demo chats.</sub></p>
-
 ## What works today
 
 - **Many agents, one window.** Claude Code, Codex, Cursor, OpenCode, Pi, omp, Grok Build, fx, Hermes, Antigravity and Devin.
