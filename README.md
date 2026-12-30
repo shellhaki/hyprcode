@@ -14,7 +14,7 @@
 </p>
 
 > [!WARNING]
-> **HyprCode is still a work in progress.** There is no release yet. Things break, change and move without notice, and only macOS on Apple Silicon is tried regularly. Do not rely on it for important work.
+> **HyprCode is still a work in progress.** There is no release yet. Things break, change and move without notice. Do not rely on it for important work.
 
 HyprCode drives the agents you already have, with the subscriptions you already pay for. It is built in Rust and draws its own window with [GPUI](https://www.gpui.rs), so there is no browser inside.
 
@@ -43,7 +43,9 @@ The full list is in the [roadmap](docs/ROADMAP.md). To hear when the first versi
 
 ## Try it
 
-You need macOS on Apple Silicon, Xcode, Node.js 22+, a current stable Rust toolchain, and at least one agent that is [installed and signed in](docs/providers.md). The first build takes a while.
+**macOS, Linux and Windows.** Built and tested on macOS with Apple Silicon so far. The Linux and Windows code is in place but untested, so expect problems and please [report them](https://github.com/shellhaki/hyprcode/issues).
+
+You need Node.js 22+, a current stable Rust toolchain, and at least one agent that is [installed and signed in](docs/providers.md). On macOS you also need Xcode. The first build takes a while.
 
 ```sh
 git clone https://github.com/shellhaki/hyprcode.git

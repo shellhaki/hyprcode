@@ -4,7 +4,7 @@ HyprCode is a work in progress and a project for fun. Bug reports, small fixes a
 
 ## Get it running
 
-You need macOS on Apple Silicon, Xcode, Node.js 22+, a current stable Rust toolchain, and at least one agent CLI that is installed and signed in. See [provider setup](docs/providers.md).
+You need Node.js 22+, a current stable Rust toolchain, and at least one agent CLI that is installed and signed in. On macOS you also need Xcode. HyprCode is tested on macOS with Apple Silicon. Linux and Windows are untested, so fixes for them are very welcome. See [provider setup](docs/providers.md).
 
 ```sh
 npm run native:dev

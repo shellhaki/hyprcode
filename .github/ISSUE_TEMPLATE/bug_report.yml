@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        HyprCode is a work in progress. macOS on Apple Silicon is the main platform for now.
+        HyprCode is a work in progress. It is tested on macOS with Apple Silicon. Linux and Windows are untested, so reports from there help a lot.
 
   - type: input
     id: version
