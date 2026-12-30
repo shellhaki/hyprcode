@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HyprCode: a fast coding app for your agents</title>
+<meta name="description" content="HyprCode is a fast coding app for Claude Code, Codex, Cursor and your other coding agents, with lots of features.">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="website">
+<meta property="og:title" content="HyprCode">
+<meta property="og:description" content="A fast coding app for your agents, with lots of features.">
+<!-- Must be a full address. Change it when the site gets its own domain. -->
+<meta property="og:image" content="https://hyprcode.apienvi.workers.dev/og.png">
+<meta property="og:image:alt" content="The name HyprCode with a white hare as its H, above the words: A fast coding app for your agents, with lots of features.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Runs before the page is drawn, so a saved choice never flashes the wrong colours.
+  try { const mode = localStorage.getItem("mode"); if (mode === "light" || mode === "dark") document.documentElement.dataset.mode = mode; } catch {}
+</script>
+<script src="site.js" defer></script>
+</head>
+<body>
+
+<header>
+  <button class="mode" id="mode" type="button" hidden>
+    <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5a8.8 8.8 0 1 0 10.7 10.7Z" fill="currentColor"/></svg>
+  </button>
+</header>
+
+<main>
+  <h1><span class="unseen">HyprCode</span><span class="wordmark" aria-hidden="true"><svg class="hare" viewBox="44 16 168 224" aria-hidden="true"><path fill="currentColor" d="M44 40a24 24 0 0 1 48 0V100H164V72a24 24 0 0 1 48 0V216a24 24 0 0 1-48 0V204H92V216a24 24 0 0 1-48 0Z"/><g class="eyes"><g class="lids"><rect x="88" y="126" width="20" height="44" rx="10"/><rect x="148" y="126" width="20" height="44" rx="10"/></g></g></svg>yprCode</span></h1>
+  <p class="about">A fast coding app for your agents, with lots of features.</p>
+
+  <!-- worker.js answers this form. -->
+  <form action="/api/notify" method="post">
+    <div class="field">
+      <label class="unseen" for="email">Email address</label>
+      <input id="email" name="email" type="email" placeholder="Email address" autocomplete="email" maxlength="254" required aria-describedby="result">
+      <button>Tell me when it’s out</button>
+      <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path pathLength="1" d="M6.5 12.5l3.8 3.8 7.4-8.2"/></svg></span>
+    </div>
+    <p class="result" id="result" role="status">One hello now, one email when it’s out.</p>
+  </form>
+</main>
+
+<section aria-labelledby="agents-title">
+  <h2 class="unseen" id="agents-title">Works with these agents</h2>
+  <div class="marquee">
+    <ul>
+      <li><img src="logos/claude.svg" alt="Claude Code" title="Claude Code"></li>
+      <li><img src="logos/codex.svg" alt="Codex" title="Codex"></li>
+      <li><img src="logos/cursor.svg" alt="Cursor" title="Cursor"></li>
+      <li><img src="logos/opencode.svg" alt="OpenCode" title="OpenCode"></li>
+      <li><img src="logos/grok.svg" alt="Grok Build" title="Grok Build"></li>
+      <li><img src="logos/devin.svg" alt="Devin" title="Devin"></li>
+      <li><img src="logos/antigravity.svg" alt="Antigravity" title="Antigravity"></li>
+      <li><img src="logos/hermes.svg" alt="Hermes Agent" title="Hermes Agent"></li>
+      <li><img src="logos/pi.svg" alt="Pi" title="Pi"></li>
+      <li><img src="logos/omp.svg" alt="omp" title="omp"></li>
+      <li><img src="logos/fx.svg" alt="fx" title="fx"></li>
+    </ul>
+  </div>
+</section>
+
+<!-- Decoration. Wide screens: a faint drawing of the app behind the page.
+     Tablets: the same drawing as a window, with the hare behind it. Phones: a big hare. -->
+<div class="stage" aria-hidden="true">
+<svg class="hare big" viewBox="44 16 168 500" preserveAspectRatio="xMidYMin slice"><path fill="currentColor" d="M44 40a24 24 0 0 1 48 0V100H164V72a24 24 0 0 1 48 0V516H44Z"/><g class="eyes"><g class="lids"><rect x="88" y="126" width="20" height="44" rx="10"/><rect x="148" y="126" width="20" height="44" rx="10"/></g></g></svg>
+<div class="backdrop">
+  <div class="sessions">
+    <p><b>Fix the login test</b>Claude Code, working</p>
+    <p><b>Review the API</b>Codex, done</p>
+    <p><b>Update the docs</b>Codex, on home-server</p>
+    <p><b>Speed up search</b>OpenCode, done</p>
+    <p><b>Remove old settings</b>Claude Code, waiting for you</p>
+    <p><b>Check the release notes</b>Cursor, done</p>
+    <p><b>Find the memory leak</b>Codex, working</p>
+    <p><b>Tidy the test folder</b>Pi, done</p>
+  </div>
+  <div class="chat">
+    <p class="asked">Find out why the login test fails, then fix it.</p>
+    <p>The test signs in with a token that ends on a fixed date. That date has passed, so the server rejects it.</p>
+    <p>There are two ways to fix this:</p>
+    <p>1. Make a new token each time the test runs.<br>2. Give the test a clock that never moves.</p>
+    <p>I chose the second. It is quicker, and the test will give the same result on every machine.</p>
+    <p class="quiet">Edited tests/login.rs</p>
+    <p class="quiet">Ran 42 tests. All passed.</p>
+    <p>The login test passes now. I did not change the sign-in code itself.</p>
+    <p class="asked">Good. Pass this to Codex for a review.</p>
+    <p class="quiet">Passed from Claude Code to Codex</p>
+    <p>I read the change. The fixed clock is only used in tests, so real sign-ins still expire on time.</p>
+  </div>
+  <pre class="code">pub fn overlaps(a: &amp;[String], b: &amp;[String]) -> bool {
+    a.iter().any(|a| {
+        b.iter().any(|b| {
+            a == "."
+                || b == "."
+                || Path::new(a).starts_with(b)
+                || Path::new(b).starts_with(a)
+        })
+    })
+}
+
+#[test]
+fn login_uses_a_fixed_clock() {
+    let clock = Clock::fixed(1_700_000_000);
+    let token = Token::new("sam", &amp;clock);
+    let reply = sign_in(&amp;token, &amp;clock);
+
+    assert!(reply.is_ok());
+}
+
+#[test]
+fn old_tokens_are_rejected() {
+    let clock = Clock::fixed(1_700_000_000);
+    let token = Token::new("sam", &amp;clock);
+    let later = clock.plus_days(31);
+
+    assert!(sign_in(&amp;token, &amp;later).is_err());
+}</pre>
+</div>
+</div>
+
+</body>
+</html>

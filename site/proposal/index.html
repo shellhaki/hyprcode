@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HyprCode look proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@500;700&family=Funnel+Sans:wght@400;500;600&family=Martian+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#0b2036;--soft:#33506b;--sky:#cfe6fb;--azure:#0b66d8;--line:#0b203624;
+--t:206 88% 90%;--a:.72;--ti:#0b2036;--ts:#294862;--ac:#0b66d8;--aci:#fff}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f5faff;font:400 17px/1.55 "Funnel Sans",system-ui,sans-serif}
+h1,h2,h3{font-family:"Funnel Display",system-ui,sans-serif;font-weight:700;line-height:1.08;letter-spacing:-.02em;margin:0;text-wrap:balance}
+p{margin:0}code,.mono{font-family:"Martian Mono",ui-monospace,monospace;font-size:.76em}
+.wrap{max-width:1120px;margin:auto;padding:0 24px}
+.first{background:var(--sky);padding:22px 0 56px;overflow:hidden}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:10px;font:700 21px "Funnel Display",system-ui;letter-spacing:-.02em}
+.brand svg{width:28px}
+.lead{max-width:760px;margin:60px 0 40px}.lead h1{font-size:clamp(40px,6.6vw,72px)}
+.lead p{font-size:20px;margin:20px 0 26px;max-width:600px;color:var(--soft)}
+.btn{display:inline-block;background:var(--ink);color:#fff;border-radius:10px;padding:13px 20px;font-weight:600}
+.desk{position:relative;border-radius:18px;overflow:hidden;padding:44px clamp(12px,5vw,64px) 52px;isolation:isolate}
+.desk>svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+.win{border-radius:14px;overflow:hidden;color:var(--ti);background:hsl(var(--t)/var(--a));backdrop-filter:blur(26px) saturate(1.3);-webkit-backdrop-filter:blur(26px) saturate(1.3);box-shadow:0 0 0 1px #ffffff40 inset,0 24px 60px #06182b55;display:grid;grid-template-columns:210px 1fr 1fr;min-height:390px;font-size:14px;line-height:1.5;transition:background .3s,color .3s}
+.win>div+div{border-left:1px solid color-mix(in srgb,var(--ti) 13%,transparent)}
+.side{padding:14px 10px}.dots{display:flex;gap:7px;padding:2px 6px 18px}.dots i{width:11px;height:11px;border-radius:50%;background:color-mix(in srgb,var(--ti) 26%,transparent)}
+.s{padding:9px 10px;border-radius:8px}.s.on{background:color-mix(in srgb,var(--ti) 9%,transparent)}.s b{display:block;font-weight:600}.s span{color:var(--ts);font-size:12.5px}
+.chat{padding:16px;display:flex;flex-direction:column;gap:12px}.chat h3{font-size:15px;letter-spacing:0;padding-bottom:4px}
+.me{background:color-mix(in srgb,var(--ac) 18%,transparent);border-radius:10px;padding:9px 12px}.pass{display:flex;gap:9px;align-items:center;color:var(--ts);font-size:12.5px}.pass svg{width:17px;flex:none}
+.comp{margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid color-mix(in srgb,var(--ti) 17%,transparent);border-radius:10px;padding:8px 8px 8px 12px;color:var(--ts)}
+.send{background:var(--ac);color:var(--aci);border-radius:7px;padding:4px 11px;font-weight:600}
+.pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:18px 0 0}
+.pick button,.pick label{font:500 15px "Funnel Sans",system-ui;color:var(--ink);background:#ffffffa8;border:1px solid var(--line);border-radius:9px;min-height:44px;padding:0 13px;display:flex;align-items:center;gap:9px;cursor:pointer}
+.pick button[aria-pressed=true]{background:#fff;border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.pick i{width:18px;height:18px;border-radius:5px;border:1px solid #0003}
+.pick input[type=color]{width:26px;height:26px;padding:0;border:0;background:none}.pick input[type=range]{width:110px;accent-color:var(--ink)}
+:focus-visible{outline:3px solid var(--azure);outline-offset:2px}
+.note{font-size:14.5px;color:var(--soft);margin-top:12px}
+section{padding:64px 0;border-top:1px solid var(--line)}section h2{font-size:36px;margin-bottom:10px}section>.wrap>p{max-width:660px;color:var(--soft)}
+.logos{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:36px;margin-top:34px;align-items:start}
+.plate{display:grid;place-items:center;border-radius:16px;height:240px;background:#e3f0fc}.logos article:first-child .plate{background:var(--sky)}
+.logos h3{font-size:22px;margin:16px 0 6px}.logos p{font-size:15.5px;color:var(--soft)}
+.sizes{display:flex;align-items:end;gap:16px;margin-top:14px}
+.dark{background:var(--ink);color:#fff;padding:9px;border-radius:10px;line-height:0}
+table{border-collapse:collapse;width:100%;margin-top:28px;font-size:16px}td,th{text-align:left;padding:12px 14px 12px 0;border-bottom:1px solid var(--line);vertical-align:top}th{font-weight:600}
+.chip{display:inline-block;width:52px;height:28px;border-radius:7px;border:1px solid #0002;vertical-align:middle}
+.type{display:grid;grid-template-columns:1fr 1fr;gap:36px;margin-top:28px}.type .big{font:700 52px/1.05 "Funnel Display",system-ui;letter-spacing:-.02em}
+.copy{max-width:700px}.copy h3{font-size:25px;margin:32px 0 8px}.copy ul{margin:8px 0;padding-left:20px}.copy small{display:block;font-size:14px;color:var(--soft);margin-top:30px}
+@media(max-width:820px){.win{grid-template-columns:1fr}.side,.win>div:nth-child(3){display:none}.logos,.type{grid-template-columns:1fr}.lead{margin-top:40px}.desk{padding-inline:12px}td,th{font-size:14.5px;padding-right:8px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="a" viewBox="0 0 256 256"><path fill-rule="evenodd" d="M44 40a24 24 0 0 1 48 0V100H164V72a24 24 0 0 1 48 0V216a24 24 0 0 1-48 0V204H92V216a24 24 0 0 1-48 0ZM88 136V160a10 10 0 0 0 20 0V136a10 10 0 0 0-20 0ZM148 136V160a10 10 0 0 0 20 0V136a10 10 0 0 0-20 0Z"/></symbol>
+<symbol id="s" viewBox="0 0 256 256"><path fill-rule="evenodd" d="M32 40a24 24 0 0 1 48 0V96H176V72a24 24 0 0 1 48 0V216a24 24 0 0 1-48 0V208H80V216a24 24 0 0 1-48 0ZM80 128V176H112V128ZM144 128V176H176V128Z"/></symbol></defs></svg>
+
+<div class="first"><div class="wrap">
+<div class="bar"><div class="brand"><svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><use href="#a"/></svg>HyprCode</div><span>Proposal, 29 Dec 2026</span></div>
+<div class="lead"><h1>One home for all your coding agents.</h1>
+<p>HyprCode is a fast desktop app for Claude Code, Codex and the other agents you already use. Run them side by side, on your Mac or on another machine.</p><span class="btn">Tell me when it’s out</span></div>
+<div class="desk"><svg viewBox="0 0 1120 560" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="1120" height="560" fill="#7fbdf0"/><circle cx="850" cy="120" r="62" fill="#fff3c9"/><path d="M0 250Q180 130 380 240T760 220T1120 190V560H0Z" fill="#4d96d6"/><path d="M0 350Q240 230 470 340T900 310T1120 330V560H0Z" fill="#2b6ea8"/><path d="M0 460Q300 350 600 440T1120 420V560H0Z" fill="#174a78"/></svg>
+<div class="win" role="img" aria-label="Drawing of the HyprCode window with two agent chats side by side">
+<div class="side"><div class="dots"><i></i><i></i><i></i></div><div class="s on"><b>Fix the login test</b><span>Claude Code, working</span></div><div class="s"><b>Review the API</b><span>Codex, done</span></div><div class="s"><b>Update the docs</b><span>Codex, on home-server</span></div></div>
+<div class="chat"><h3>Fix the login test</h3><div class="me">Find out why the login test fails, then fix it.</div><p>The test uses a date that has passed. I changed it to use a fixed clock.</p><div class="pass"><svg viewBox="0 0 256 256" fill="currentColor"><use href="#a"/></svg>Passed from Codex to Claude Code</div><div class="comp">Ask for a change<span class="send">Send</span></div></div>
+<div class="chat"><h3>Review the API</h3><div class="me">Check the new endpoints for mistakes.</div><p>I found one: <code>/users</code> returns 200 when the user does not exist. It should return 404.</p><div class="comp">Ask for a change<span class="send">Send</span></div></div></div></div>
+<div class="pick" id="pick" role="group" aria-label="Theme"></div>
+<p class="note" id="info" aria-live="polite"></p>
+<p class="note">This window is a drawing to show the look. The real page will use a real screenshot.</p>
+</div></div>
+
+<section><div class="wrap"><h2>Logo</h2><p>Hare: the H from HyprCode as a small, quick animal. One ear is shorter than the other, so it never looks like a plain letter.</p>
+<div class="logos" id="logos"></div></div></section>
+
+<section><div class="wrap"><h2>Themes</h2><p>Clear Blue is the default. Every theme lets the desktop show through, and the picker makes a theme from any colour. If a colour would make text hard to read, HyprCode makes it lighter, darker or less see-through.</p>
+<table id="themes"><thead><tr><th>Theme</th><th>Glass</th><th>Text</th><th>Buttons</th><th>Lowest text contrast</th></tr></thead><tbody></tbody></table></div></section>
+
+<section><div class="wrap"><h2>Type</h2><div class="type"><div><p class="big">Pass the work on.</p><p class="note">Funnel Display, for headings</p></div><div><p style="font-size:20px">Funnel Sans is for everything you read. It is clear at small sizes and a little rounder than the usual interface fonts.</p><p class="note">Funnel Sans, for text</p><p style="margin-top:18px"><code>cargo test --locked</code></p><p class="note">Martian Mono, for code only</p></div></div></div></section>
+
+<section><div class="wrap copy"><h2>Page copy</h2>
+<small>Three ideas, after the first screen</small>
+<h3>Bring the agents you have</h3><p>HyprCode runs the agents already installed on your Mac, with the accounts you already use. It never asks for your agent login.</p>
+<h3>Pass the work on</h3><p>Start with one agent and switch to another in the same chat. The next one gets a short summary, so you don’t have to explain it all again.</p>
+<h3>Use another machine</h3><p>Connect a machine over SSH and let your agents work there. They keep going when you close your laptop.</p>
+<small>What is ready</small>
+<h3>In the early build</h3><ul><li>Side by side chats</li><li>Switching agents in a chat</li><li>Remote machines over SSH (experimental)</li><li>Git changes, worktrees and pull requests</li><li>MCP servers and skills</li></ul>
+<h3>Planned</h3><ul><li>Clear Blue glass, more themes and a colour picker</li><li>One plan, with different agents doing different parts</li><li>Project notes that every agent can read</li><li>A computer of its own for your agent</li><li>Diagrams and documents</li><li>A place to share skills</li><li>Phone app and command line</li></ul>
+<small>Email form</small>
+<h3>Want to know when it’s out?</h3><p>We’ll send one email on release day, and nothing else.</p><ul><li>Button: Tell me when it’s out</li><li>Saved: You’re on the list. We’ll email you once, when HyprCode is out.</li><li>Error: That email address doesn’t look right. Check it and try again.</li></ul>
+<small>Bottom of the page</small>
+<p style="margin-top:8px">Built on MonoCode, an open source app by hardbeat920 and contributors. HyprCode will be MIT licensed at launch. Not made or endorsed by the companies behind the agents it runs.</p></div></section>
+
+<script>
+const T=[["Clear Blue","#d3e9fc",.72,"#0b2036","#203e58","#0b66d8"],["Black","#090b0e",.8,"#f1f4f8","#c5ccd5","#6cb2ff"],["Grey","#282b30",.8,"#f2f3f5","#d0d3d8","#b9c2ce"],["Red","#3a0f16",.8,"#fff0f1","#eccace","#ff8d95"],["Purple","#25163f",.8,"#f6f1ff","#d8cbee","#bd9bff"],["White","#ffffff",.76,"#14181d","#3a424c","#14181d"]];
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)),hex=c=>"#"+c.map(v=>Math.round(v).toString(16).padStart(2,"0")).join("");
+const lum=c=>{const[r,g,b]=c.map(v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b};
+const con=(a,b)=>{const[x,y]=[lum(a),lum(b)].sort((p,q)=>q-p);return(x+.05)/(y+.05)};
+const over=(c,a,b)=>c.map(v=>v*a+b*(1-a));
+const worst=(h,a,ink)=>Math.min(...[0,255].map(b=>con(over(rgb(h),a,b),rgb(ink))));
+const hsl=h=>{let[r,g,b]=rgb(h).map(v=>v/255),M=Math.max(r,g,b),m=Math.min(r,g,b),d=M-m,l=(M+m)/2,s=d?d/(1-Math.abs(2*l-1)):0,H=d?(M==r?((g-b)/d+6)%6:M==g?(b-r)/d+2:(r-g)/d+4)*60:0;return[H,s*100,l*100]};
+const un=(h,s,l)=>{s/=100;l/=100;const f=n=>{const k=(n+h/30)%12;return 255*(l-s*Math.min(l,1-l)*Math.max(-1,Math.min(k-3,9-k,1)))};return hex([f(0),f(8),f(4)])};
+let cur=[...T[0]];const R=document.documentElement.style,pick=document.getElementById("pick");
+function custom(h){const[H,S,L]=hsl(h),light=L>=60,t=["Your colour",un(H,S,light?Math.max(L,88):Math.min(L,16)),light?.76:.8,un(H,Math.min(S,45),light?11:96),un(H,Math.min(S,35),light?21:84),un(H,S,light?36:72)];while(worst(t[1],t[2],t[4])<4.5&&t[2]<1)t[2]=Math.min(1,t[2]+.02);return t}
+function show(t){cur=[...t];const[n,g,a,i,s,c]=t,[H,S,L]=hsl(g);R.setProperty("--t",`${H} ${S}% ${L}%`);R.setProperty("--a",a);R.setProperty("--ti",i);R.setProperty("--ts",s);R.setProperty("--ac",c);R.setProperty("--aci",con(rgb(c),[255,255,255])>4.5?"#fff":"#0b0d10");
+pick.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.n==n));clear.value=Math.round((1-a)*100);say()}
+function say(){const w=worst(cur[1],cur[2],cur[4]);info.textContent=`${cur[0]}. ${Math.round((1-cur[2])*100)}% see-through. Quiet text contrast is at least ${(Math.floor(w*10)/10).toFixed(1)}:1 on any wallpaper.`}
+for(const t of T){const b=document.createElement("button");b.dataset.n=t[0];b.innerHTML=`<i style="background:${t[1]}"></i>${t[0]}`;b.onclick=()=>show(t);pick.append(b);
+document.querySelector("#themes tbody").insertAdjacentHTML("beforeend",`<tr><th>${t[0]}</th><td><span class="chip" style="background:${t[1]}"></span> <code>${t[1]}</code> ${Math.round((1-t[2])*100)}% clear</td><td><code>${t[3]}</code></td><td><span class="chip" style="background:${t[5]}"></span> <code>${t[5]}</code></td><td>${(Math.floor(worst(t[1],t[2],t[4])*10)/10).toFixed(1)}:1</td></tr>`)}
+pick.insertAdjacentHTML("beforeend",`<label><input type="color" id="own" value="#2fbfa5">Your colour</label><label>See-through <input type="range" id="clear" min="0" max="50"></label>`);
+const own=document.getElementById("own"),clear=document.getElementById("clear"),info=document.getElementById("info");
+own.oninput=()=>show(custom(own.value));clear.oninput=()=>{cur[2]=1-clear.value/100;while(worst(cur[1],cur[2],cur[4])<4.5&&cur[2]<1)cur[2]=Math.min(1,cur[2]+.01);clear.value=Math.round((1-cur[2])*100);R.setProperty("--a",cur[2]);say()};
+const S=(i,w)=>`<svg width="${w}" height="${w}" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><use href="#${i}"/></svg>`;
+document.getElementById("logos").innerHTML=`<article><div class="plate">${S("a",132)}</div><h3>Main</h3><p>One solid colour. The eyes are cut out, so they show whatever is behind. They can blink while an agent works.</p></article><article><div class="plate" style="background:var(--ink);color:#fff">${S("a",132)}</div><h3>On dark</h3><p>The same shape in white.</p></article><article><div class="plate"><div class="sizes" style="margin:0">${S("a",64)}${S("a",32)}${S("s",24)}${S("s",16)}</div></div><h3>Small</h3><p>At 24 pixels and below, the body is wider and the eyes are larger so they stay clear.</p></article>`;
+show(T[0]);
+</script></body></html>

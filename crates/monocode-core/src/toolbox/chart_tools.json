@@ -1,0 +1,72 @@
+[
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read the native visual SDK reference, examples and styling rules before building an inline chart, diagram or visualizer. Does not publish.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "visual_docs"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Validate a native visual program and representative controls without publishing. Returns its component tree. Read visual_docs for the SDK reference.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "description": "JavaScript function body using the native visual SDK",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "visual_check"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Publish a native visual (chart, stat row, diagram, interactive explainer) inline in this conversation. Use it for data with a trend, comparison or breakdown, and whenever the user asks for a visual. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Optional document identifier. A new request appends a new visual; reuse requestId to retry a publication.",
+          "maxLength": 96,
+          "type": "string"
+        },
+        "requestId": {
+          "description": "Reuse when retrying an uncertain publication",
+          "maxLength": 128,
+          "type": "string"
+        },
+        "source": {
+          "description": "JavaScript function body using the native visual SDK",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 160,
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "visual_show"
+  }
+]

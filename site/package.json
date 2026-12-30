@@ -1,0 +1,13 @@
+{
+  "name": "hyprcode-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "wrangler d1 migrations apply hyprcode-waitlist --local",
+    "dev": "npm run setup && wrangler dev --port 8793",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

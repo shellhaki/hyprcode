@@ -1,0 +1,280 @@
+//! The tools HyprCode offers to every agent, and when each one may run.
+//! The visual bridge carries the calls; this file only describes and decides.
+use crate::agent::AccessMode;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// The tool server's name, as every agent sees it.
+pub const SERVER: &str = "hyprcode";
+/// Its name before other tools joined the charts. Saved chats still have it.
+pub const OLD_SERVER: &str = "monocode_visual";
+
+/// What a call can do. Read-only and planning turns refuse `Changes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Reads,
+    /// Only adds something to the chat.
+    Shows,
+    Changes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Always,
+    Ask,
+    Never,
+}
+impl Permission {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Ask => "ask",
+            Self::Never => "never",
+        }
+    }
+    /// A value this version does not know must not let a tool run by itself.
+    fn from_saved(value: &str) -> Self {
+        match value {
+            "always" => Self::Always,
+            "never" => Self::Never,
+            _ => Self::Ask,
+        }
+    }
+}
+
+pub struct Tool {
+    pub name: &'static str,
+    /// The name people see.
+    pub title: &'static str,
+    pub kind: ToolKind,
+    /// The permission until the user picks one.
+    pub first: Permission,
+    /// A helper of another tool. It has no permission of its own: it is off
+    /// when that tool is off, and never asks.
+    pub helps: Option<&'static str>,
+    /// Written for the agent.
+    description: &'static str,
+    input: fn() -> Value,
+}
+
+const SOURCE: &str = "JavaScript function body using the native visual SDK";
+
+pub static TOOLS: &[Tool] = &[
+    Tool {
+        name: "visual_docs",
+        title: "Read the chart guide",
+        kind: ToolKind::Reads,
+        first: Permission::Always,
+        helps: Some("visual_show"),
+        description: "Read the native visual SDK reference, examples and styling rules before building an inline chart, diagram or visualizer. Does not publish.",
+        input: || json!({"type":"object","properties":{},"additionalProperties":false}),
+    },
+    Tool {
+        name: "visual_check",
+        title: "Check a chart",
+        kind: ToolKind::Reads,
+        first: Permission::Always,
+        helps: Some("visual_show"),
+        description: "Validate a native visual program and representative controls without publishing. Returns its component tree. Read visual_docs for the SDK reference.",
+        input: || {
+            json!({"type":"object","properties":{
+                "source":{"type":"string","description":SOURCE}
+            },"required":["source"],"additionalProperties":false})
+        },
+    },
+    Tool {
+        name: "visual_show",
+        title: "Show charts and diagrams",
+        kind: ToolKind::Shows,
+        first: Permission::Always,
+        helps: None,
+        description: "Publish a native visual (chart, stat row, diagram, interactive explainer) inline in this conversation. Use it for data with a trend, comparison or breakdown, and whenever the user asks for a visual. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.",
+        input: || {
+            json!({"type":"object","properties":{
+                "source":{"type":"string","description":SOURCE},
+                "title":{"type":"string","maxLength":160},
+                "id":{"type":"string","maxLength":96,"description":"Optional document identifier. A new request appends a new visual; reuse requestId to retry a publication."},
+                "requestId":{"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain publication"}
+            },"required":["source"],"additionalProperties":false})
+        },
+    },
+];
+
+pub fn find(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|tool| tool.name == name)
+}
+
+/// The tools as an MCP client lists them.
+pub fn definitions() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|tool| {
+            let mut hints = json!({
+                "readOnlyHint": tool.kind == ToolKind::Reads,
+                "openWorldHint": false,
+            });
+            if tool.kind != ToolKind::Reads {
+                hints["destructiveHint"] = (tool.kind == ToolKind::Changes).into();
+            }
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": (tool.input)(),
+                "annotations": hints,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Run,
+    Ask,
+    /// The reason, written for the agent.
+    Refuse(String),
+}
+
+/// Whether a call may run. `saved` holds the user's choices by tool name. They
+/// count in every access mode: Full access does not skip Ask or Never.
+pub fn decide(
+    tool: &Tool,
+    saved: &HashMap<String, String>,
+    access: AccessMode,
+    plan: bool,
+) -> Verdict {
+    let owner = tool.helps.and_then(find).unwrap_or(tool);
+    let permission = saved
+        .get(owner.name)
+        .map_or(owner.first, |value| Permission::from_saved(value));
+    if permission == Permission::Never {
+        return Verdict::Refuse(format!(
+            "The user turned off \"{}\" in HyprCode. Continue without it.",
+            owner.title
+        ));
+    }
+    if tool.kind == ToolKind::Changes && (plan || access == AccessMode::ReadOnly) {
+        let turn = if plan { "planning" } else { "read-only" };
+        return Verdict::Refuse(format!(
+            "\"{}\" changes things, so it cannot run in a {turn} turn.",
+            tool.title
+        ));
+    }
+    if permission == Permission::Ask && tool.helps.is_none() {
+        Verdict::Ask
+    } else {
+        Verdict::Run
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODES: [AccessMode; 5] = [
+        AccessMode::ReadOnly,
+        AccessMode::Supervised,
+        AccessMode::AutoAcceptEdits,
+        AccessMode::Auto,
+        AccessMode::FullAccess,
+    ];
+
+    fn tool(kind: ToolKind, first: Permission) -> Tool {
+        Tool {
+            name: "example",
+            title: "Example",
+            kind,
+            first,
+            helps: None,
+            description: "",
+            input: || json!({}),
+        }
+    }
+    fn saved(name: &str, value: &str) -> HashMap<String, String> {
+        HashMap::from([(name.into(), value.into())])
+    }
+    fn refused(verdict: &Verdict) -> bool {
+        matches!(verdict, Verdict::Refuse(reason) if !reason.is_empty())
+    }
+
+    #[test]
+    fn the_users_choice_counts_in_every_access_mode() {
+        use ToolKind::*;
+        for access in MODES {
+            for plan in [false, true] {
+                for kind in [Reads, Shows, Changes] {
+                    let blocked = kind == Changes && (plan || access == AccessMode::ReadOnly);
+                    let tool = tool(kind, Permission::Always);
+                    let decide = |value| decide(&tool, &saved("example", value), access, plan);
+                    assert!(refused(&decide("never")));
+                    for (value, expected) in [
+                        ("always", Verdict::Run),
+                        ("ask", Verdict::Ask),
+                        // From a newer version, or damaged.
+                        ("sometimes", Verdict::Ask),
+                        ("", Verdict::Ask),
+                    ] {
+                        let verdict = decide(value);
+                        if blocked {
+                            assert!(refused(&verdict), "{access:?} {plan} {value}");
+                        } else {
+                            assert_eq!(verdict, expected, "{access:?} {plan} {kind:?} {value}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tool_without_a_saved_choice_uses_its_first_permission() {
+        for (first, expected) in [
+            (Permission::Always, Verdict::Run),
+            (Permission::Ask, Verdict::Ask),
+        ] {
+            let tool = tool(ToolKind::Shows, first);
+            // A choice for another tool does not count.
+            for saved in [HashMap::new(), saved("other", "never")] {
+                assert_eq!(
+                    decide(&tool, &saved, AccessMode::FullAccess, false),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_helper_follows_its_tool_but_never_asks() {
+        let check = find("visual_check").unwrap();
+        let decide = |saved| decide(check, &saved, AccessMode::Supervised, false);
+        assert!(refused(&decide(saved("visual_show", "never"))));
+        assert_eq!(decide(saved("visual_show", "ask")), Verdict::Run);
+        assert_eq!(decide(HashMap::new()), Verdict::Run);
+        assert_eq!(decide(saved("visual_check", "never")), Verdict::Run);
+    }
+
+    #[test]
+    fn the_table_is_consistent() {
+        for (at, tool) in TOOLS.iter().enumerate() {
+            assert!(
+                TOOLS[at + 1..].iter().all(|other| other.name != tool.name),
+                "{} is listed twice",
+                tool.name
+            );
+            assert!(!tool.title.is_empty() && !tool.description.is_empty());
+            if let Some(owner) = tool.helps {
+                let owner = find(owner).expect("the tool it helps");
+                assert!(owner.helps.is_none());
+            }
+        }
+        assert!(find("unknown").is_none());
+        for permission in [Permission::Always, Permission::Ask, Permission::Never] {
+            assert_eq!(Permission::from_saved(permission.id()), permission);
+        }
+    }
+
+    #[test]
+    fn agents_see_the_same_chart_tools_as_before_the_table() {
+        let before: Value = serde_json::from_str(include_str!("toolbox/chart_tools.json")).unwrap();
+        assert_eq!(Value::Array(definitions()[..3].to_vec()), before);
+    }
+}

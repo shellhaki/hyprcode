@@ -1,0 +1,30 @@
+{
+  "default": {
+    "dark": {
+      "keyword": "#569cd6",
+      "callable": "#dcdcaa",
+      "string": "#ce9178",
+      "type": "#4ec9b0",
+      "tag": "#569cd6",
+      "number": "#b5cea8",
+      "comment": "#6a9955",
+      "property": "#9cdcfe",
+      "meta": "#dcdcaa",
+      "invalid": "#f44747",
+      "heading": "#f9a8c9"
+    },
+    "light": {
+      "keyword": "#0000ff",
+      "callable": "#795e26",
+      "string": "#a31515",
+      "type": "#267f99",
+      "tag": "#800000",
+      "number": "#098658",
+      "comment": "#008000",
+      "property": "#001080",
+      "meta": "#795e26",
+      "invalid": "#cd3131",
+      "heading": "#be185d"
+    }
+  }
+}

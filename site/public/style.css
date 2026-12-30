@@ -1,0 +1,161 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #000000);
+  --ink: light-dark(#0a0a0a, #ffffff);
+  --quiet: light-dark(#5a5a5a, #a3a3a3);
+  --line: light-dark(#00000024, #ffffff2e);
+  --edge: light-dark(#8a8a8a, #707070);
+  --panel: light-dark(#ffffffd9, #0a0a0ad9);
+  --bad: light-dark(#b3202c, #ff9aa2);
+  --window: light-dark(#f6f6f6, #101010);
+  --dark: 0;
+}
+:root[data-mode=light] { color-scheme: light; }
+:root[data-mode=dark] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+h1, h2, p, ul, pre { margin: 0; }
+body { margin: 0; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; overflow-x: hidden; background: var(--page); color: var(--ink); font: 400 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: inherit; text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The app drawing behind everything. --x and --y are where the light is. */
+@property --x { syntax: "<percentage>"; inherits: false; initial-value: 68%; }
+@property --y { syntax: "<percentage>"; inherits: false; initial-value: 58%; }
+.backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; display: grid; grid-template-columns: 250px minmax(0, 1fr) minmax(0, 1fr); padding-top: 72px; font-size: 14px; line-height: 1.6; user-select: none; pointer-events: none; -webkit-mask-image: radial-gradient(circle at var(--x) var(--y), #000b 0, #0004 210px, #0000000f 420px); mask-image: radial-gradient(circle at var(--x) var(--y), #000b 0, #0004 210px, #0000000f 420px); animation: drift 26s ease-in-out infinite alternate; }
+.backdrop.follow { animation: none; transition: --x .5s ease-out, --y .5s ease-out; }
+@keyframes drift { 0% { --x: 74%; --y: 62%; } 35% { --x: 84%; --y: 28%; } 70% { --x: 26%; --y: 24%; } 100% { --x: 18%; --y: 70%; } }
+.backdrop > * { padding: 18px 24px; border-left: 1px solid var(--line); }
+.backdrop > :first-child { border-left: 0; }
+.backdrop p { margin-bottom: 18px; }
+.sessions p { color: var(--quiet); }
+.sessions b { display: block; color: var(--ink); font-weight: 500; }
+.asked { padding: 10px 14px; border-radius: 10px; background: var(--line); }
+.quiet { color: var(--quiet); }
+.code { font: 13px/1.75 ui-monospace, "SF Mono", Menlo, monospace; }
+
+header { display: flex; justify-content: flex-end; padding: 12px 20px; }
+.mode { width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--quiet); }
+.mode:hover { color: var(--ink); background: var(--line); }
+.mode svg { width: 19px; height: 19px; }
+.sun { display: none; }
+
+main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 24px; text-align: center; background: radial-gradient(closest-side, var(--page) 35%, transparent); }
+.big { display: none; }
+.eyes { fill: var(--page); transition: transform .18s ease-out; }
+.lids { transform-box: fill-box; transform-origin: center; animation: blink 6s infinite; }
+@keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(.08); } }
+h1 { font-size: clamp(56px, 7vw, 92px); font-weight: 700; line-height: 1; letter-spacing: -.045em; }
+/* The hare is the H: it stands on the baseline, and its short ear is as tall as a capital. */
+.wordmark { white-space: nowrap; }
+.wordmark .hare { height: .84em; margin-right: .075em; vertical-align: baseline; }
+.about { margin: 20px 0 30px; color: var(--quiet); font-size: 19px; text-wrap: balance; }
+form { width: 100%; max-width: 440px; }
+.field { display: flex; padding: 4px; border: 1px solid var(--edge); border-radius: 99px; background: var(--panel); }
+.field:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.field:has([aria-invalid=true]) { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
+.field input { flex: 1; min-width: 0; height: 44px; padding: 0 16px; border: 0; border-radius: 99px; background: none; outline: none; }
+.field input::placeholder { color: var(--quiet); opacity: 1; }
+.field button { height: 44px; padding: 0 20px; border: 0; border-radius: 99px; background: var(--ink); color: var(--page); font-size: 15px; font-weight: 500; white-space: nowrap; transition: opacity .15s, transform .1s; }
+.field > button:only-child { flex: 1; }
+.field button:hover { opacity: .86; }
+.field button:active { transform: scale(.98); }
+.field button[disabled] { opacity: .6; cursor: default; }
+/* After joining, the button becomes a circle in the middle of the field and draws a tick.
+   site.js moves it from the button's place, using the Web Animations API. */
+.field { position: relative; }
+.field.joined { border-color: transparent; background: none; box-shadow: none; }
+.field.joined > :not(.tick) { visibility: hidden; opacity: 0; transition: opacity .2s, visibility 0s .2s; }
+.field.joined > button:not(.tick) { transition: none; }
+.tick { display: none; position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; transform: translate(-50%, -50%); place-items: center; border-radius: 99px; background: var(--ink); }
+.joined .tick { display: grid; }
+.tick::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--ink); border-radius: 99px; opacity: 0; animation: ring .7s .62s ease-out; }
+.tick svg { width: 30px; height: 30px; }
+.tick path { fill: none; stroke: var(--page); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; animation: draw .34s .5s cubic-bezier(.6, 0, .2, 1) backwards; }
+.joined ~ .result { color: var(--ink); outline: none; animation: rise .4s .6s ease-out backwards; }
+@keyframes draw { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } to { stroke-dashoffset: 0; } }
+@keyframes ring { from { opacity: .55; } to { opacity: 0; transform: scale(1.75); } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.result { min-height: 24px; margin-top: 12px; font-size: 14px; color: var(--quiet); }
+.result.bad { color: var(--bad); }
+
+/* Agent logos. site.js repeats the list and adds .moving; without it the logos wrap. */
+.marquee { width: 100%; max-width: 860px; margin: 0 auto; padding-bottom: 56px; overflow: hidden; }
+.marquee ul { list-style: none; padding: 0 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 20px 60px; }
+.marquee img { display: block; width: 32px; height: 32px; filter: brightness(0) invert(var(--dark)); opacity: .72; transition: opacity .15s; }
+.marquee img:hover { opacity: 1; }
+.marquee:has(.moving) { -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); }
+.moving { display: flex; width: max-content; animation: slide 40s linear infinite; }
+.moving ul { flex: none; flex-wrap: nowrap; padding: 0 60px 0 0; }
+.moving:hover { animation-play-state: paused; }
+@keyframes slide { to { transform: translateX(-25%); } }
+
+/* Tablet: the drawing becomes a real window at the bottom, with the hare behind it. */
+@media (max-width: 1024px) {
+  body { min-height: 0; height: 100svh; }
+  main { flex: none; padding: 5svh 24px 40px; background: none; }
+  h1 { font-size: 88px; }
+  .marquee { max-width: none; padding-bottom: 0; }
+  .stage { flex: 1; min-height: 340px; margin-top: 44px; display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+  .big { display: block; flex: none; width: 190px; height: 182px; }
+  .big .eyes { animation: look 9s ease-in-out infinite; }
+  .backdrop { position: relative; z-index: 0; inset: auto; flex: 1; width: calc(100% - 80px); max-width: 860px; min-height: 0; grid-template-columns: 210px 1fr; padding: 0; border: 1px solid var(--edge); border-bottom: 0; border-radius: 18px 18px 0 0; background: var(--window); -webkit-mask-image: none; mask-image: none; animation: none; font-size: 15px; }
+  .backdrop > * { padding: 26px 24px; }
+  .code { display: none; }
+}
+@keyframes look { 0%, 18%, 100% { transform: none; } 24%, 40% { transform: translate(-9px, -3px); } 48%, 64% { transform: translate(9px, -3px); } 72%, 88% { transform: translate(0, -9px); } }
+
+/* Phone: no window, one big hare looking up from the bottom of the screen. */
+@media (max-width: 600px) {
+  main { padding: 3svh 20px 34px; }
+  h1 { font-size: clamp(54px, 18vw, 78px); }
+  .about { margin: 18px 0 26px; font-size: 18px; }
+  .field { flex-direction: column; gap: 10px; padding: 0; border: 0; background: none; }
+  .field input { flex: none; height: 54px; border: 1px solid var(--edge); background: var(--panel); text-align: center; }
+  .field:focus-within { box-shadow: none; }
+  .field:has([aria-invalid=true]) { box-shadow: none; }
+  .field input:focus { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+  .field input[aria-invalid=true] { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
+  .field button { height: 54px; font-size: 16px; }
+  .tick { width: 84px; height: 84px; }
+  .tick svg { width: 46px; height: 46px; }
+  .marquee ul { gap: 18px 46px; }
+  .moving ul { padding: 0 46px 0 0; }
+  .marquee img { width: 28px; height: 28px; }
+  .stage { min-height: 210px; margin-top: 40px; }
+  .big { width: min(76vw, 330px); height: auto; }
+  .backdrop { display: none; }
+}
+/* Short phones: a smaller hare, so its eyes still show. */
+@media (max-width: 600px) and (max-height: 760px) {
+  header { position: absolute; inset: 0 0 auto auto; }
+  main { padding-block: 60px 24px; }
+  .stage { min-height: 170px; margin-top: 28px; }
+  .big { width: 180px; }
+}
+/* Too short for the picture, such as a phone on its side. */
+@media (max-width: 1024px) and (max-height: 560px) {
+  body { height: auto; min-height: 100svh; }
+  main { flex: 1; padding-block: 0 24px; }
+  .marquee { padding-bottom: 24px; }
+  .stage { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .moving { width: auto; }
+  .moving ul { flex: 1; flex-wrap: wrap; padding: 0 24px; }
+  .moving ul + ul { display: none; }
+}
+
+/* The toggle shows the mode you would switch to. */
+:root[data-mode=dark] { --dark: 1; }
+:root[data-mode=dark] .sun { display: block; }
+:root[data-mode=dark] .moon { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode=light]) { --dark: 1; }
+  :root:not([data-mode=light]) .sun { display: block; }
+  :root:not([data-mode=light]) .moon { display: none; }
+}
