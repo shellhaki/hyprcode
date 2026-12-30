@@ -41,11 +41,48 @@ Not every agent can do all of this. How much works depends on the agent.
 
 The full list is in the [roadmap](docs/ROADMAP.md). To hear when the first version is out, leave your email on the [website](https://hyprcode.apienvi.workers.dev).
 
-## Try it
+## Build, install and test
 
 **macOS, Linux and Windows.** Built and tested on macOS with Apple Silicon so far. The Linux and Windows code is in place but untested, so expect problems and please [report them](https://github.com/shellhaki/hyprcode/issues).
 
-You need Node.js 22+, a current stable Rust toolchain, and at least one agent that is [installed and signed in](docs/providers.md). On macOS you also need Xcode. The first build takes a while.
+### 1. Get ready
+
+Install these first:
+
+- [Git](https://git-scm.com), [Node.js](https://nodejs.org) 22 or newer, and [Rust](https://rustup.rs) (current stable).
+- At least one agent, such as Claude Code or Codex, [installed and signed in](docs/providers.md).
+
+Then what your system needs:
+
+<details>
+<summary><b>macOS</b></summary>
+
+Install Xcode from the App Store and open it once, so it can add its macOS parts.
+
+</details>
+
+<details>
+<summary><b>Linux</b> (untested)</summary>
+
+On Ubuntu or Debian:
+
+```sh
+sudo apt-get install clang cmake ninja-build pkg-config libfontconfig1-dev libfreetype6-dev \
+  libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxkbcommon-dev \
+  libxkbcommon-x11-dev libwayland-dev libasound2-dev libx11-xcb-dev libegl1-mesa-dev \
+  libvulkan-dev libdbus-1-dev
+```
+
+</details>
+
+<details>
+<summary><b>Windows</b> (untested)</summary>
+
+Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
+
+</details>
+
+### 2. Try it
 
 ```sh
 git clone https://github.com/shellhaki/hyprcode.git
@@ -53,7 +90,40 @@ cd hyprcode
 npm run native:dev
 ```
 
-This opens the app with its own development data. The [native guide](docs/native/README.md) explains the rest.
+There is no `npm install` step. The first build takes a while. To use more of your processor, put `CARGO_BUILD_JOBS=8` before the command.
+
+The app opens with its own development data, so nothing you do here touches an installed HyprCode. In the terminal, type `r` and press Enter to build again and restart. Press Ctrl+C to stop.
+
+### 3. Install it
+
+```sh
+npm run native:build
+```
+
+**macOS:** copy the app to Applications, then open it.
+
+```sh
+cp -R crates/monocode-gpui/target/release/HyprCode.app /Applications/
+open /Applications/HyprCode.app
+```
+
+**Linux and Windows:** there is no installer yet. Run the program from `crates/monocode-gpui/target/release/`. It is called `monocode-gpui`, or `monocode-gpui.exe` on Windows.
+
+To update, run `git pull`, build again and copy again. There are no automatic updates yet.
+
+### 4. Test it
+
+```sh
+npm run native:check
+```
+
+This checks the formatting and the code, and runs all tests. It takes about ten minutes, needs no agent and uses none of your plan. To run only the tests whose name has a word in it, such as `lanes`:
+
+```sh
+cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml --profile native-dev -p monocode-gpui lanes
+```
+
+The [native guide](docs/native/README.md) says where your data is kept, and more.
 
 ## License
 
