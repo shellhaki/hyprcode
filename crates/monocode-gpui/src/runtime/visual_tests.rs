@@ -326,3 +326,69 @@ for line in sys.stdin:
     assert_eq!(chart.id, "second");
     assert!(charts.next().is_none());
 }
+
+#[test]
+fn send_file_saves_a_relative_path_over_the_socket() {
+    let fixture =
+        Fixture(std::env::temp_dir().join(format!("send-file-turn-{}", std::process::id())));
+    std::fs::create_dir(&fixture.0).unwrap();
+    let file = fixture.0.join("my report.txt");
+    std::fs::write(&file, "private").unwrap();
+    let binary = fixture.0.join("mock-provider");
+    std::fs::write(&binary, r#"#!/usr/bin/env python3
+import json, os, signal, socket, sys
+signal.alarm(15)
+for line in sys.stdin:
+    value = json.loads(line)
+    if value.get('id') == 1:
+        print(json.dumps({'id':1,'result':{}}), flush=True)
+    elif value.get('id') == 2:
+        print(json.dumps({'id':2,'result':{'thread':{'id':'file-test'}}}), flush=True)
+    elif value.get('id') == 3:
+        assert value['method'] == 'turn/start'
+        address, port = os.environ['MONOCODE_VISUAL_ENDPOINT'].rsplit(':', 1)
+        with socket.create_connection((address, int(port)), timeout=5) as connection:
+            request = {
+                'session': int(os.environ['MONOCODE_VISUAL_SESSION']),
+                'token': os.environ['MONOCODE_VISUAL_TOKEN'],
+                'request_id': 'report', 'tool': 'send_file',
+                'input': {'path':'my report.txt', 'title':'Report'}
+            }
+            connection.sendall((json.dumps(request) + '\n').encode())
+            reply = json.loads(connection.makefile('rb').readline())
+            assert reply['ok'] and reply['result']['message'] == 'File card shown in the chat.'
+        print(json.dumps({'method':'turn/completed','params':{'turn':{'status':'completed'}}}), flush=True)
+        break
+"#).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let store = Store::open_monocode(&fixture.0.join("sessions.db")).unwrap();
+    let summary = store.create("codex", fixture.0.to_str().unwrap()).unwrap();
+    let session = summary.id;
+    let store = Arc::new(Mutex::new(store));
+    let (updates, receive) = async_channel::unbounded();
+    let (_controls, control_rx) = std::sync::mpsc::channel();
+    run_turn_using(
+        TurnInput {
+            summary,
+            prompt: "Share the report".into(),
+            settings: Settings::default(),
+        },
+        control_rx,
+        store.clone(),
+        Arc::new(AtomicBool::new(false)),
+        updates,
+        |_| Some(binary),
+    );
+    let last = std::iter::from_fn(|| receive.try_recv().ok())
+        .last()
+        .unwrap();
+    assert!(last.finished);
+    assert_eq!(last.status, "Ready");
+    let saved = store.lock().unwrap().load(session).unwrap();
+    let mut files = saved.rows.iter().filter(|row| row.role == "agent-file");
+    assert_eq!(
+        files.next().unwrap().text,
+        serde_json::json!({"path":file,"title":"Report"}).to_string()
+    );
+    assert!(files.next().is_none());
+}

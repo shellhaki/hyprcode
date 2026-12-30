@@ -83,6 +83,26 @@ pub fn resolve_path(path: &Path, cwd: &Path) -> PathBuf {
     clean
 }
 
+/// Check before opening, and again on the descriptor. A FIFO swapped in
+/// between those checks must never leave a preview worker waiting for a writer.
+pub fn open_regular(path: &Path) -> Result<std::fs::File, String> {
+    if !path.is_file() {
+        return Err("Not a regular file".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Not a regular file".into());
+    }
+    Ok(file)
+}
+
 pub fn read_document(path: &Path) -> Result<Document, String> {
     if super::remote::is_remote(path) {
         let bytes = read_remote_bytes(path)?;
@@ -133,11 +153,8 @@ pub fn read_document(path: &Path) -> Result<Document, String> {
         return document_from_bytes(path, bytes, 1024 * 1024);
     }
     let path = expand_home(path);
-    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let file = open_regular(&path)?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("Not a regular file".into());
-    }
     if is_video_path(&path) {
         return Ok(Document::Video {
             size: meta.len(),

@@ -159,7 +159,8 @@ fn project_content(block: &Value) -> Result<Vec<Row>, String> {
         }
         t.begin(match role {
             "user" if block["internal"] == true => "mono-system",
-            "user" | "assistant" | "reasoning" | "error" | "mono-card" | "visual" => role,
+            "user" | "assistant" | "reasoning" | "error" | "mono-card" | "visual"
+            | "agent-file" => role,
             "system" if block["notice"] == "error" => "error",
             "plan" | "tasks" => "assistant",
             _ => "system",
@@ -558,6 +559,19 @@ mod notice_tests {
 mod panel_tests {
     use super::*;
     use crate::tool::tasks::{AgentRun, AgentStep, Panel, TaskList};
+    #[test]
+    fn agent_file_round_trips() {
+        let mut transcript = Transcript::default();
+        transcript.begin("agent-file");
+        transcript.append(
+            &json!({"path":format!("/{}report.txt", "dir/".repeat(600)), "title":"Report"})
+                .to_string(),
+        );
+        let saved = merge(&[], 0, &transcript.rows).unwrap();
+        assert_eq!(saved[0]["role"], "agent-file");
+        assert_eq!(project(&saved).unwrap(), transcript.rows);
+    }
+
     #[test]
     fn native_visuals_survive_chunking_storage_and_later_messages() {
         let document = crate::visual::VisualDocument {

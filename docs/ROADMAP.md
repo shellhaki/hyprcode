@@ -197,7 +197,7 @@ themselves, and HyprCode only has to show it well.
 
 Each one needs a plan before any code. Build them in this order.
 
-- [ ] **5.1 The toolbox.** Plan approved 2026-12-30: `docs/plans/5.1-toolbox.md`. Steps 1 to 5 of 10 are built. Turn the visual bridge into one built-in server that can hold many tools. Each tool has a switch in Settings and a permission: always, ask, or never.
+- [ ] **5.1 The toolbox.** Plan approved 2026-12-30: `docs/plans/5.1-toolbox.md`. Steps 1 to 7 of 10 are built. Turn the visual bridge into one built-in server that can hold many tools. Each tool has a switch in Settings and a permission: always, ask, or never.
   Keep `monocode_visual` working. A tool must know which session called it, stop when that session stops, and never run without a live turn.
   Safety: the permission check is in the app, not in the agent, because some agents skip their own prompts in "Full access".
   Done when: one small new tool, "send a file to the chat", works from Claude and from Codex, asks when set to ask, and is refused when set to never.

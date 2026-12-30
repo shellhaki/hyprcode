@@ -147,6 +147,7 @@ enum Body {
     Markdown(Arc<MarkdownRow>),
     /// A dithered break between text replies in one Mono turn.
     MonoDivider,
+    AgentFile(Arc<monocode_core::toolbox::SentFile>),
     Visual(Arc<monocode_core::visual::VisualDocument>),
     Plain(SharedString),
     Interjection(monocode_core::transcript::Interjection),
@@ -3348,6 +3349,7 @@ impl TranscriptView {
                     "mono-card"
                         | "remote-plan"
                         | "visual"
+                        | "agent-file"
                         | "mono-document"
                         | "mono-note"
                         | "mono-launch"
@@ -3513,11 +3515,17 @@ impl TranscriptView {
                         thought_phase: None,
                     });
                 }
-            } else if matches!(role.as_str(), "mono-card" | "mono-note") {
-                if let Ok(value) = serde_json::from_str(&text) {
+            } else if matches!(role.as_str(), "mono-card" | "mono-note" | "agent-file") {
+                let body = if role == "agent-file" {
+                    monocode_core::toolbox::SentFile::parse(&text)
+                        .map(|file| Body::AgentFile(Arc::new(file)))
+                } else {
+                    serde_json::from_str(&text).ok().map(Body::MonoCard)
+                };
+                if let Some(body) = body {
                     self.rows.push(UiRow {
                         key: (0, 0),
-                        body: Body::MonoCard(value),
+                        body,
                         message,
                         first: false,
                         last: false,
@@ -3532,7 +3540,7 @@ impl TranscriptView {
                     "mono-document" | "mono-launch" | monocode_core::transcript::attachments::ROLE
                 )
             {
-                // Saved work references are rendered once under the settled reply.
+                // Keep saved metadata out of chat prose.
             } else if reaction {
                 // MonoReactionBadge: the emoji sits on the message it answers.
                 if let Some(emoji) = text
@@ -3733,7 +3741,7 @@ impl TranscriptView {
                 row.work = self.fold_work
                     && has_work
                     && ready
-                    && role != "visual"
+                    && !matches!(role.as_str(), "visual" | "agent-file")
                     && !activity.pinned.contains(&at)
                     && final_answer.is_some_and(|answer| at < answer)
                     && !matches!(row.body, Body::WorkLine { .. });
@@ -4697,7 +4705,7 @@ impl TranscriptView {
         ix: usize,
         group: usize,
         active: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let header = self.row_body(ix, true, window, cx);
@@ -4759,7 +4767,7 @@ impl TranscriptView {
         &mut self,
         ix: usize,
         animate: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let row = self.rows[ix].clone();
@@ -4804,6 +4812,7 @@ impl TranscriptView {
         let body = match row.body {
             Body::GitAction(card) => self.git_card_row(&card, message_start, cx),
             Body::RemotePlan(plan) => self.remote_plan_card(&plan, cx),
+            Body::AgentFile(file) => self.agent_file(file, message_start, window, cx),
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Interjection(ref note) => {
                 let open = self.expanded.contains(&message_start);
@@ -6193,6 +6202,96 @@ mod scroll_tests {
     }
 
     #[gpui::test]
+    fn agent_file_stays_outside_work_and_rejects_malformed_rows(cx: &mut TestAppContext) {
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.fold_work = true;
+            view.patch(
+                0,
+                vec![
+                    row("user", "Share it"),
+                    row(
+                        "tool",
+                        &serde_json::to_string(&ToolCall::new("read", "Read")).unwrap(),
+                    ),
+                    row(
+                        "agent-file",
+                        r#"{"path":"/private/report.txt","title":"Summary"}"#,
+                    ),
+                    row("agent-file", "{"),
+                    row("agent-file", r#"{"path":"relative"}"#),
+                    row("agent-file", r#"{"path":"/tmp/file","title":1}"#),
+                    row("assistant", "Ready"),
+                ],
+                cx,
+            );
+            settle(view, cx);
+            let cards = view
+                .rows
+                .iter()
+                .filter_map(|r| match &r.body {
+                    Body::AgentFile(file) => {
+                        Some((r.key.0, r.work, file.name(), file.title.as_deref()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(cards, [(2, false, "report.txt", Some("Summary"))]);
+        });
+    }
+
+    #[gpui::test]
+    fn agent_file_opens_by_keyboard_and_click_until_deleted(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        let path = std::env::temp_dir().join(format!("report-{}-%20#L3", std::process::id()));
+        std::fs::write(&path, "report").unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let calls = opened.clone();
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            cx.on_action(move |action: &crate::file_editor::OpenPath, _| {
+                calls
+                    .borrow_mut()
+                    .push(crate::file_editor::file_location(&action.0, "/"));
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut view = TranscriptView::new();
+            view.patch(
+                0,
+                vec![row(
+                    "agent-file",
+                    &serde_json::json!({"path":path,"title":"Summary"}).to_string(),
+                )],
+                cx,
+            );
+            view
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("agent-file-0").unwrap();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            cx.run_until_parked();
+        }
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            *opened.borrow(),
+            vec![(path.to_string_lossy().into_owned(), None); 3]
+        );
+        std::fs::remove_file(path).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-file-missing-0").is_some());
+        assert_eq!(opened.borrow().len(), 3);
+    }
+
+    #[gpui::test]
     fn expanded_user_chunks_paint_one_aligned_bubble(cx: &mut TestAppContext) {
         // Compare settled bubble geometry rather than per-row resize glides.
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -7049,10 +7148,11 @@ mod scroll_tests {
                 row("mono-document",r#"{"id":"artifact:report","type":"document","documentId":"report","title":"Report","kind":"html"}"#),
                 row("mono-launch",r#"{"sessionId":7,"title":"Review","cwd":"/repo","harness":"codex"}"#),
                 row("assistant","Written and checked."),
+                row("agent-file",r#"{"path":"/private/report.txt"}"#),
             ],cx);
             assert_eq!(view.rows.iter().filter(|r| matches!(r.body,Body::MonoCard(_))).count(),1);
             assert_eq!(view.rows.iter().filter(|r| matches!(r.body,Body::Launch(7))).count(),1);
-            assert!(!view.rows.iter().any(|r| matches!(&r.body,Body::Plain(text) if text.contains("documentId") || text.contains("sessionId"))));
+            assert!(!view.rows.iter().any(|r| matches!(&r.body,Body::Plain(text) if text.contains("documentId") || text.contains("sessionId") || text.contains("report.txt"))));
             assert!(!view.rows.iter().any(|r| r.work));
             let answer=view.rows.iter().position(|r| matches!(r.body,Body::Markdown(_))).unwrap();
             let document=view.rows.iter().position(|r| matches!(r.body,Body::MonoCard(_))).unwrap();

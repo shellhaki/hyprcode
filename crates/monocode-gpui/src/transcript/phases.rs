@@ -108,9 +108,8 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool, steps_on_shelf
             if compaction {
                 flush(end, &mut members, &mut calls, &mut result);
             }
-        } else if role == "visual" {
-            // A visual published mid-work belongs to that work; it must not
-            // split the group around the call that published it.
+        } else if matches!(role, "visual" | "agent-file") {
+            // A chart or file must not split the group that published it.
         } else {
             // React's first assistant message replaces the initial private think.
             if role == "assistant" && leading && calls.is_empty() {

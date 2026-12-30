@@ -319,7 +319,7 @@ fn transcript(blocks: &[Value]) -> rusqlite::Result<Transcript> {
                 continue;
             }
             transcript.begin(match role {
-                "user" | "assistant" | "reasoning" => role,
+                "user" | "assistant" | "reasoning" | "agent-file" => role,
                 "plan" | "tasks" => "assistant",
                 _ => "system",
             });

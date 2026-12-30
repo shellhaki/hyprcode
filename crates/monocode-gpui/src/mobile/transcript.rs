@@ -323,6 +323,10 @@ fn notice(rows: &[Row], at: usize, end: usize) -> Option<Value> {
             .ok()
             .filter(|note| !note.text.trim().is_empty())
             .map(|note| json!({"type": "notice", "id": id, "text": note.text})),
+        "agent-file" => {
+            let file = monocode_core::toolbox::SentFile::parse(&text)?;
+            Some(json!({"type":"agent-file","id":id,"name":file.name()}))
+        }
         "visual" => {
             let document = serde_json::from_str::<monocode_core::visual::VisualDocument>(&text)
                 .ok()
@@ -565,7 +569,7 @@ fn agent_turn(source: &Source, turn: &Turn, live: bool) -> Value {
             continue;
         }
         responded = true;
-        if role == "visual" {
+        if matches!(role, "visual" | "agent-file") {
             close(&mut work, &mut items);
             if let Some(notice) = notice(rows, at, end) {
                 items.push(notice);
@@ -935,6 +939,23 @@ mod tests {
     fn all(source: &Source) -> Vec<Value> {
         build(source, 0..usize::MAX)
     }
+    #[test]
+    fn agent_file_metadata_stays_off_the_phone() {
+        let rows = [
+            row("user", "Share it"),
+            row(
+                "agent-file",
+                r#"{"path":"/private/report.txt","title":"Secret"}"#,
+            ),
+            row("assistant", "Ready"),
+        ];
+        let info = HashMap::new();
+        let phone = json!(all(&source(&rows, &info, false))).to_string();
+        assert!(phone.contains("Ready"));
+        assert!(phone.contains("report.txt"));
+        assert!(!phone.contains("/private") && !phone.contains("Secret"));
+    }
+
     #[test]
     fn native_visuals_keep_a_readable_phone_fallback_outside_folded_work() {
         let document = monocode_core::visual::VisualDocument {

@@ -1026,6 +1026,9 @@ fn project(
                     rows.push(Arc::new(row));
                 }
             }
+            "agent-file" => {
+                rows.push(Arc::new(Row::text(id, "notice", string(item, "name"))));
+            }
             "visual" => {
                 // A chart or dashboard the agent drew, laid out natively from
                 // the tree the desktop rendered.
@@ -1204,6 +1207,17 @@ mod reaction_tests {
         assert_eq!(cards[0].action["sessionId"], "app-1");
         assert_eq!(cards[0].action["projectId"], "p");
         assert_eq!(cards[1].runs[0].text, "Test");
+    }
+
+    #[test]
+    fn agent_file_is_plain_text_without_an_open_action() {
+        let turn = json!({"id":"t","items":[
+            {"type":"agent-file","id":"f","name":"report.txt","path":"/private/report.txt","title":"Secret"}
+        ]});
+        let rows = project(&turn, &mut HashMap::new(), &HashMap::new(), false);
+        assert_eq!(rows[0].runs[0].text, "report.txt");
+        let phone = serde_json::to_string(&*rows[0]).unwrap();
+        assert!(!phone.contains("/private") && !phone.contains("Secret"));
     }
 
     #[test]

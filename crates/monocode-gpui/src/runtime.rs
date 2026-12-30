@@ -610,14 +610,11 @@ fn run_turn_using(
                 prompt = discovery.prepend(prompt);
             }
         }
+        let cwd = cwd.to_owned();
         let request = Request {
             kind,
             binary,
-            cwd: settings
-                .worktree_cwd
-                .as_deref()
-                .unwrap_or(&summary.cwd)
-                .into(),
+            cwd: cwd.clone().into(),
             prompt,
             provider_id: provider_id.clone(),
             model: settings.model.clone(),
@@ -903,7 +900,7 @@ fn run_turn_using(
                 }
                 let mut answers = Vec::new();
                 for call in calls {
-                    let answer = tools::run(&call, &mut transcript).map(|(at, answer)| {
+                    let answer = tools::run(&call, &mut transcript, &cwd).map(|(at, answer)| {
                         start = start.min(at);
                         pending.changed(at);
                         boundary = true;

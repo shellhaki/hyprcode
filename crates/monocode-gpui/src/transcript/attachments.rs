@@ -113,7 +113,19 @@ impl Origin {
     fn read(&self) -> Result<Vec<u8>, String> {
         match self {
             Self::Embedded(data) => monocode_core::composer::decode_image_data(data),
-            Self::Path(path) => std::fs::read(path).map_err(|error| error.to_string()),
+            Self::Path(path) => {
+                use monocode_core::composer::MAX_EMBED_BYTES;
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                monocode_core::files::document::open_regular(path)?
+                    .take(MAX_EMBED_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                if bytes.len() as u64 > MAX_EMBED_BYTES {
+                    return Err("Image is larger than 20 MB.".into());
+                }
+                Ok(bytes)
+            }
         }
     }
 }
@@ -268,7 +280,129 @@ impl Render for Photo {
     }
 }
 
+fn file_chip(name: &str, title: Option<&str>, preview: Option<AnyElement>) -> gpui::Div {
+    let label = |text: &str| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(11.))
+            .line_height(px(15.))
+            .child(text.to_owned())
+    };
+    div()
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_1()
+        .py_1()
+        .rounded_md()
+        .bg(content(0.06))
+        .child(preview.unwrap_or_else(|| {
+            crate::file_icons::file_type_icon(name, false, false, 16.).into_any_element()
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(140.))
+                .flex()
+                .flex_col()
+                .children(title.map(label))
+                .child(label(name).when(title.is_some(), |d| d.text_color(content(0.6)))),
+        )
+}
+
+fn check_file(path: String, open: bool, window: &mut Window, cx: &mut Context<Option<bool>>) {
+    let check = cx
+        .background_executor()
+        .spawn(async move { std::path::Path::new(&path).is_file().then_some(path) });
+    cx.spawn_in(window, async move |state, cx| {
+        let result = check.await;
+        let _ = state.update_in(cx, |ready, window, cx| {
+            *ready = Some(result.is_some());
+            cx.notify();
+            if open && let Some(path) = result {
+                // OpenPath parses line numbers and percent escapes in links.
+                let literal = path
+                    .replace('%', "%25")
+                    .replace('#', "%23")
+                    .replace(':', "%3A");
+                window.dispatch_action(Box::new(crate::file_editor::OpenPath(literal)), cx);
+            }
+        });
+    })
+    .detach();
+}
+
 impl TranscriptView {
+    pub(super) fn agent_file(
+        &mut self,
+        file: Arc<monocode_core::toolbox::SentFile>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = SharedString::from(format!("agent-file-{at}-{}", file.path));
+        let available = window.use_keyed_state(key.clone(), cx, |window, cx| {
+            check_file(file.path.clone(), false, window, cx);
+            None
+        });
+        let ready = *available.read(cx);
+        let title = file.title.as_deref().filter(|s| !s.trim().is_empty());
+        let name = file.name();
+        let preview =
+            monocode_core::composer::image_mime(std::path::Path::new(&file.path)).map(|mime| {
+                if ready == Some(true) {
+                    let image = Attachment {
+                        path: Some(file.path.clone().into()),
+                        name: name.to_owned().into(),
+                        mime: mime.into(),
+                        image: true,
+                        data: None,
+                    };
+                    self.attachment_preview(&image, &format!("agent-{at}"), 0, false, cx)
+                } else {
+                    div().size(px(36.)).into_any_element()
+                }
+            });
+        let chip = file_chip(name, title, preview)
+            .id(key)
+            .debug_selector(move || format!("agent-file-{at}"))
+            .when(ready == Some(true), |chip| {
+                let file = file.clone();
+                chip.role(Role::Button)
+                    .aria_label(format!("Open {name}"))
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(content(0.1)))
+                    .focus_visible(|s| s.border_1().border_color(accent_color()))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        available
+                            .update(cx, |_, cx| check_file(file.path.clone(), true, window, cx));
+                    })
+            });
+        div()
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(chip)
+            .when(ready == Some(false), |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("agent-file-missing-{at}"))
+                        .text_size(px(11.))
+                        .text_color(content(0.7))
+                        .child("This file was moved or deleted"),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn attachment_row(
         &mut self,
         files: &[Attachment],
@@ -285,26 +419,7 @@ impl TranscriptView {
                         .size(px(36.))
                         .into_any_element()
                 } else {
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .px_1()
-                        .py_1()
-                        .rounded_md()
-                        .bg(content(0.06))
-                        .child(crate::file_icons::file_type_icon(
-                            &file.name, false, false, 16.,
-                        ))
-                        .child(
-                            div()
-                                .max_w(px(140.))
-                                .truncate()
-                                .text_size(px(11.))
-                                .child(file.name.clone()),
-                        )
-                        .into_any_element()
+                    file_chip(&file.name, None, None).into_any_element()
                 }
             }))
             .into_any_element()
@@ -332,17 +447,15 @@ impl TranscriptView {
             .into_any_element()
     }
 
-    /// An image that opens full screen. Its decoded sprite is cached by `key`
-    /// and position, within a bound on how many and how large.
-    fn image_tile(
+    fn attachment_preview(
         &mut self,
         file: &Attachment,
         key: &str,
         ix: usize,
         whole: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let photo = if let Some(origin) = Origin::of(file) {
+    ) -> AnyElement {
+        if let Some(origin) = Origin::of(file) {
             let key = format!("{key}-{ix}");
             let cached = self
                 .attachment_images
@@ -383,7 +496,20 @@ impl TranscriptView {
             photo.into_any_element()
         } else {
             icon("file", 16.).into_any_element()
-        };
+        }
+    }
+
+    /// An image that opens full screen. Its decoded sprite is cached by `key`
+    /// and position, within a bound on how many and how large.
+    fn image_tile(
+        &mut self,
+        file: &Attachment,
+        key: &str,
+        ix: usize,
+        whole: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let photo = self.attachment_preview(file, key, ix, whole, cx);
         let source = file
             .data
             .as_ref()
@@ -463,6 +589,31 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             img(self.0.clone()).size(px(2.))
         }
+    }
+
+    #[gpui::test]
+    fn agent_file_fixture_previews_an_image_and_marks_a_missing_file(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = super::TranscriptView::new();
+            let rows = crate::fixtures::chat()
+                .rows
+                .into_iter()
+                .filter(|r| r.role == "agent-file")
+                .collect();
+            view.patch(0, rows, cx);
+            view
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-file-0").is_some());
+        assert!(cx.debug_bounds("agent-file-1").is_some());
+        assert!(cx.debug_bounds("agent-file-missing-2").is_some());
+        view.update(cx, |view, cx| {
+            assert!(
+                view.attachment_images
+                    .values()
+                    .any(|photo| photo.read(cx).source.is_some())
+            );
+        });
     }
 
     #[gpui::test]

@@ -63,6 +63,15 @@ pub(crate) fn chat() -> Transcript {
         })
         .unwrap();
     }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in [
+        serde_json::json!({"path":root.join("src/fixtures.rs"), "title":"Chat examples"}),
+        serde_json::json!({"path":root.join("icon/hyprcode.png")}),
+        serde_json::json!({"path":root.join("deleted-report.txt")}),
+    ] {
+        t.begin("agent-file");
+        t.append(&file.to_string());
+    }
     t
 }
 

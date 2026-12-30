@@ -146,7 +146,7 @@ struct Wire {
 #[derive(Clone)]
 pub struct Call {
     pub tool: &'static Tool,
-    /// Complete and valid for the tool. For `visual_show`, a `VisualDocument`.
+    /// Prepared input. The turn checks local paths in the chat folder.
     pub input: Value,
     pub reply: mpsc::Sender<Result<Value, String>>,
     generation: u64,
@@ -228,6 +228,35 @@ struct SessionCapability {
     generation: u64,
     active: Option<ActiveTurn>,
     receipts: HashMap<String, (String, Option<Value>)>,
+}
+
+fn approval_detail(input: &Value) -> String {
+    use std::fmt::Write;
+    let json = input.to_string();
+    let mut out = String::with_capacity(json.len());
+    let mut chars = json.chars();
+    while let Some(c) = chars.next() {
+        // Expand JSON's short control escapes, keeping literal backslashes paired.
+        if c == '\\' {
+            let Some(next) = chars.next() else { break };
+            out.push_str(match next {
+                'n' => r"\u000A",
+                'r' => r"\u000D",
+                't' => r"\u0009",
+                'b' => r"\u0008",
+                'f' => r"\u000C",
+                _ => {
+                    out.extend([c, next]);
+                    continue;
+                }
+            });
+        } else if toolbox::hidden_char(c) {
+            let _ = write!(out, "\\u{:04X}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl SessionCapability {
@@ -330,7 +359,7 @@ impl SessionCapability {
                     request: request_id.into(),
                     signature: signature.into(),
                     tool,
-                    detail: Some(wire.input.to_string()),
+                    detail: Some(approval_detail(&wire.input)),
                     expires: now + Duration::from_secs(600),
                     answer: None,
                 });
@@ -767,6 +796,7 @@ fn prepare(name: &str, request_id: &str, input: &Value) -> Result<(&'static Tool
         "visual_show" => {
             serde_json::to_value(visual_document(request_id, input)?).map_err(|e| e.to_string())?
         }
+        _ if tool.helps.is_none() => input.clone(),
         _ => return Err(format!("{name} does not run in the app")),
     };
     Ok((tool, input))
@@ -1160,6 +1190,33 @@ mod tests {
     }
 
     #[test]
+    fn approval_escapes_only_the_display_copy() {
+        let (mut chat, _) = chat();
+        let mut wire = request("a");
+        wire.input = json!({"title":"日本語\n\u{061c}\u{200e}\u{202e}\u{2069}\u{feff}👩‍💻\\n"});
+        let call = Call {
+            tool: toolbox::find("visual_show").unwrap(),
+            input: wire.input.clone(),
+            reply: mpsc::channel().0,
+            generation: 1,
+        };
+        let now = Instant::now();
+        assert_eq!(
+            chat.queue(&asking(), &wire, "a", &call, &mut Wait::new(now), now),
+            Ok(false)
+        );
+        let (cards, _) = chat.active.as_mut().unwrap().updates(now);
+        assert_eq!(
+            cards[0].detail,
+            r#"{"title":"日本語\u000A\u061C\u200E\u202E\u2069\uFEFF👩\u200D💻\\n"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&cards[0].detail).unwrap(),
+            call.input
+        );
+    }
+
+    #[test]
     fn two_cards_allow_once_and_deny_independently() {
         let (mut chat, calls) = chat();
         let permissions = asking();
@@ -1502,7 +1559,7 @@ mod tests {
         );
         let response = mcp_response(json!({"id":2,"method":"tools/call","params":{"name":"visual_show","arguments":input()}}), &environment).unwrap();
         assert_eq!(response["result"]["isError"], true);
-        assert_eq!(crate::toolbox::definitions().len(), 3);
+        assert_eq!(crate::toolbox::definitions().len(), 4);
         assert_eq!(acp_servers(&environment), json!([]));
     }
 

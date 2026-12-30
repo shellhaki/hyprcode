@@ -5,6 +5,50 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
+/// Invisible formatting can disguise a file name in an approval.
+pub fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+}
+
+pub fn unsafe_file_char(c: char) -> bool {
+    hidden_char(c) && !matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Saved rows can also come from imported chats. Never trust a supplied name.
+#[derive(Clone, serde::Deserialize)]
+pub struct SentFile {
+    pub path: String,
+    pub title: Option<String>,
+}
+
+impl SentFile {
+    pub fn parse(text: &str) -> Option<Self> {
+        let file: Self = serde_json::from_str(text).ok()?;
+        if !std::path::Path::new(&file.path).is_absolute()
+            || file.path.len() > 4096
+            || file.path.contains(unsafe_file_char)
+            || file.name().is_empty()
+            || file
+                .title
+                .as_ref()
+                .is_some_and(|s| s.chars().count() > 160 || s.contains(unsafe_file_char))
+        {
+            return None;
+        }
+        Some(file)
+    }
+
+    pub fn name(&self) -> &str {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+    }
+}
+
 pub static PERMISSIONS: LazyLock<Permissions> = LazyLock::new(Permissions::default);
 
 #[derive(Default)]
@@ -122,6 +166,19 @@ pub static TOOLS: &[Tool] = &[
                 "requestId":{"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain publication"}
             },"required":["source"],"additionalProperties":false})
         },
+    },
+    Tool {
+        name: "send_file",
+        title: "Send a file to the chat",
+        kind: ToolKind::Shows,
+        first: Permission::Always,
+        helps: None,
+        description: "Show a local file card in this chat without uploading the file. Relative paths start in the chat folder.",
+        input: || json!({"type":"object","properties":{
+            "path":{"type":"string","minLength":1,"maxLength":4096},
+            "title":{"type":"string","maxLength":160},
+            "requestId":{"type":"string","maxLength":128,"description":"Reuse when retrying the same call"}
+        },"required":["path"],"additionalProperties":false}),
     },
 ];
 
@@ -293,6 +350,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn send_file_is_listed_and_runs_without_saved_permissions() {
+        let file = find("send_file").unwrap();
+        assert_eq!(file.kind, ToolKind::Shows);
+        assert_eq!(file.first, Permission::Always);
+        assert_eq!(
+            decide(file, &HashMap::new(), AccessMode::Supervised, true),
+            Verdict::Run
+        );
+        assert!(definitions().iter().any(|tool| tool["name"] == file.name));
     }
 
     #[test]
