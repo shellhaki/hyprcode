@@ -19,6 +19,7 @@ mod handoff;
 mod handoff_tests;
 mod persistence;
 pub(crate) mod remote;
+mod tools;
 mod visual_discovery;
 #[cfg(all(test, unix))]
 mod visual_tests;
@@ -617,11 +618,11 @@ fn run_turn_using(
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Stopped".into());
                 }
-                let publications = visual_bridge
+                let calls = visual_bridge
                     .as_ref()
                     .map(|bridge| bridge.drain())
                     .unwrap_or_default();
-                if events.is_empty() && publications.is_empty() {
+                if events.is_empty() && calls.is_empty() {
                     return Ok(());
                 }
                 let mut start = transcript.rows.len();
@@ -876,14 +877,15 @@ fn run_turn_using(
                         }
                     }
                 }
-                for publication in &publications {
-                    let document =
-                        serde_json::to_string(&publication.document).map_err(|e| e.to_string())?;
-                    let at = transcript.begin("visual");
-                    transcript.append(&document);
-                    start = start.min(at);
-                    pending.changed(at);
-                    boundary = true;
+                let mut answers = Vec::new();
+                for call in calls {
+                    let answer = tools::run(&call, &mut transcript).map(|(at, answer)| {
+                        start = start.min(at);
+                        pending.changed(at);
+                        boundary = true;
+                        answer
+                    });
+                    answers.push((call.reply, answer));
                 }
                 let now = std::time::Instant::now();
                 let publication_result = (|| {
@@ -925,12 +927,9 @@ fn run_turn_using(
                     )
                 })();
                 // A tool succeeds only after both durable storage and the live
-                // transcript update have accepted the visual.
-                for publication in publications {
-                    let result = publication_result.as_ref().map(|_| {
-                        serde_json::json!({"id":publication.document.id,"title":publication.document.title,"saved":true})
-                    }).map_err(Clone::clone);
-                    let _ = publication.reply.send(result);
+                // transcript update have accepted what it added.
+                for (reply, answer) in answers {
+                    let _ = reply.send(publication_result.clone().and(answer));
                 }
                 publication_result
             })

@@ -62,7 +62,8 @@ for line in sys.stdin:
                 'session': int(os.environ['MONOCODE_VISUAL_SESSION']),
                 'token': os.environ['MONOCODE_VISUAL_TOKEN'],
                     'request_id': 'runtime-integration-request-' + str(os.getpid()),
-                'document': {
+                'tool': 'visual_show',
+                'input': {
                     'id': 'runtime-native', 'title': 'Native result',
                     'source': 'return () => visual.text(' + json.dumps('a' * 3000) + ');'
                 }

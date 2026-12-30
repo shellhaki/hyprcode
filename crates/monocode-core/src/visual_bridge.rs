@@ -1,6 +1,6 @@
-//! Ephemeral, session-scoped publication of native visuals. No user MCP settings
-//! are changed. Stable provider capabilities can publish only during a live turn.
-use crate::toolbox::SERVER;
+//! Carries tool calls from an agent to the app, and serves the chart tools. No
+//! user MCP settings are changed. An agent can call only during a live turn.
+use crate::toolbox::{self, Tool, SERVER};
 use crate::visual::{self, VisualDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,6 +17,8 @@ use std::{
 };
 
 const MAX_WIRE_BYTES: usize = 1_048_576;
+/// Calls of one tool that one turn accepts.
+const MAX_CALLS: usize = 64;
 const MAX_SOURCE_BYTES: usize = visual::MAX_SOURCE_BYTES;
 const ENV_ENDPOINT: &str = "MONOCODE_VISUAL_ENDPOINT";
 const ENV_TOKEN: &str = "MONOCODE_VISUAL_TOKEN";
@@ -135,19 +137,24 @@ struct Wire {
     session: i64,
     token: String,
     request_id: String,
-    document: VisualDocument,
+    tool: String,
+    input: Value,
 }
 
-pub struct Publication {
-    pub document: VisualDocument,
+/// A checked call, waiting for the turn to run it and answer.
+pub struct Call {
+    pub tool: &'static Tool,
+    /// Complete and valid for the tool. For `visual_show`, a `VisualDocument`.
+    pub input: Value,
     pub reply: mpsc::Sender<Result<Value, String>>,
     generation: u64,
 }
 
 struct ActiveTurn {
     generation: u64,
-    send: mpsc::SyncSender<Publication>,
-    publications: usize,
+    send: mpsc::SyncSender<Call>,
+    /// Calls accepted in this turn, by tool.
+    accepted: HashMap<&'static str, usize>,
 }
 
 struct SessionCapability {
@@ -163,13 +170,13 @@ struct Hub {
 }
 
 /// One process-owned listener serves stable session capabilities. Only the
-/// currently attached turn receiver can accept a publication.
+/// currently attached turn receiver can accept a call.
 fn hub() -> Result<Arc<Hub>, String> {
     static HUB: OnceLock<Mutex<Option<Arc<Hub>>>> = OnceLock::new();
     let mut slot = HUB
         .get_or_init(Default::default)
         .lock()
-        .map_err(|_| "Visual bridge unavailable")?;
+        .map_err(|_| "HyprCode tools unavailable")?;
     if let Some(hub) = &*slot {
         return Ok(hub.clone());
     }
@@ -210,7 +217,7 @@ pub struct Server {
     token: String,
     session: i64,
     generation: u64,
-    publications: mpsc::Receiver<Publication>,
+    calls: mpsc::Receiver<Call>,
 }
 
 impl Drop for Server {
@@ -228,12 +235,12 @@ impl Drop for Server {
 impl Server {
     pub fn start(session: i64) -> Result<Self, String> {
         let hub = hub()?;
-        let (send, publications) = mpsc::sync_channel(16);
+        let (send, calls) = mpsc::sync_channel(16);
         let (token, generation) = {
             let mut sessions = hub
                 .sessions
                 .lock()
-                .map_err(|_| "Visual session unavailable")?;
+                .map_err(|_| "HyprCode session unavailable")?;
             let capability = sessions
                 .entry(session)
                 .or_insert_with(|| SessionCapability {
@@ -247,13 +254,13 @@ impl Server {
                     receipts: HashMap::new(),
                 });
             if capability.active.is_some() {
-                return Err("A visual session turn is already active".into());
+                return Err("A turn is already active in this session".into());
             }
             capability.generation = capability.generation.wrapping_add(1);
             capability.active = Some(ActiveTurn {
                 generation: capability.generation,
                 send,
-                publications: 0,
+                accepted: HashMap::new(),
             });
             (capability.token.clone(), capability.generation)
         };
@@ -262,7 +269,7 @@ impl Server {
             token,
             session,
             generation,
-            publications,
+            calls,
         })
     }
 
@@ -278,18 +285,16 @@ impl Server {
         ])
     }
 
-    pub fn drain(&self) -> Vec<Publication> {
-        self.publications
+    pub fn drain(&self) -> Vec<Call> {
+        self.calls
             .try_iter()
-            .filter_map(|publication| {
-                if publication.generation == self.generation
+            .filter_map(|call| {
+                if call.generation == self.generation
                     && active_generation(&self.hub, self.session) == Some(self.generation)
                 {
-                    Some(publication)
+                    Some(call)
                 } else {
-                    let _ = publication
-                        .reply
-                        .send(Err("The session turn has ended".into()));
+                    let _ = call.reply.send(Err("The session turn has ended".into()));
                     None
                 }
             })
@@ -342,18 +347,18 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
     if line.len() > MAX_WIRE_BYTES || !line.ends_with('\n') {
-        return Err("Invalid visual request".into());
+        return Err("Invalid tool request".into());
     }
-    let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid visual request")?;
-    // Authenticate and capture the active generation before executing source.
+    let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid tool request")?;
+    // Authenticate and capture the active generation before reading the input.
     let generation = {
         let sessions = hub
             .sessions
             .lock()
-            .map_err(|_| "Visual session unavailable")?;
+            .map_err(|_| "HyprCode session unavailable")?;
         let capability = sessions
             .get(&wire.session)
-            .ok_or("Invalid visual capability")?;
+            .ok_or("Invalid tool capability")?;
         let secret = &capability.token;
         let equal = wire.token.len() == secret.len()
             && wire
@@ -363,7 +368,7 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                 .fold(0u8, |diff, (a, b)| diff | a ^ b)
                 == 0;
         if !equal {
-            return Err("Invalid visual capability".into());
+            return Err("Invalid tool capability".into());
         }
         capability.active.as_ref().map(|active| active.generation)
     };
@@ -371,39 +376,40 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         if wire.request_id.is_empty() || wire.request_id.len() > 128 {
             return Err("Invalid request id".into());
         }
-        let signature =
-            Sha256::digest(serde_json::to_vec(&wire.document).map_err(|e| e.to_string())?)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+        let signature = Sha256::digest(
+            serde_json::to_vec(&(&wire.tool, &wire.input)).map_err(|e| e.to_string())?,
+        )
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
         {
             let sessions = hub
                 .sessions
                 .lock()
-                .map_err(|_| "Visual session unavailable")?;
+                .map_err(|_| "HyprCode session unavailable")?;
             let capability = sessions
                 .get(&wire.session)
-                .ok_or("Invalid visual capability")?;
+                .ok_or("Invalid tool capability")?;
             if let Some((previous, result)) = capability.receipts.get(&wire.request_id) {
                 if previous != &signature {
-                    return Err("Request id already used for another visual".into());
+                    return Err("Request id already used for another call".into());
                 }
                 return result.clone().ok_or_else(|| {
-                    "Visual publication is still in progress; retry the same request id".into()
+                    "The call is still in progress; retry the same request id".into()
                 });
             }
         }
-        let generation = generation.ok_or("Visual publication requires an active session turn")?;
-        valid_document(&wire.document)?;
+        let generation = generation.ok_or("HyprCode tools need a running turn")?;
+        let (tool, input) = prepare(&wire.tool, &wire.request_id, &wire.input)?;
         let (reply, result) = mpsc::channel();
         {
             let mut sessions = hub
                 .sessions
                 .lock()
-                .map_err(|_| "Visual session unavailable")?;
+                .map_err(|_| "HyprCode session unavailable")?;
             let capability = sessions
                 .get_mut(&wire.session)
-                .ok_or("Invalid visual capability")?;
+                .ok_or("Invalid tool capability")?;
             let active = capability
                 .active
                 .as_mut()
@@ -411,10 +417,10 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                 .ok_or("The session turn has ended")?;
             // A concurrent retry may have reserved this request during validation.
             if capability.receipts.contains_key(&wire.request_id) {
-                return Err("Visual publication is in progress; retry the same request id".into());
+                return Err("The call is in progress; retry the same request id".into());
             }
-            if active.publications >= 64 {
-                return Err("This turn has reached its visual publication limit".into());
+            if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
+                return Err(format!("This turn has reached its limit for {}", tool.name));
             }
             // Bound remembered receipts across a long-lived session. Pending
             // requests are never evicted; older settled receipt ids may expire.
@@ -427,18 +433,19 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                 if let Some(expired) = expired {
                     capability.receipts.remove(&expired);
                 } else {
-                    return Err("Visual receipt capacity reached".into());
+                    return Err("Too many calls are waiting".into());
                 }
             }
             active
                 .send
-                .try_send(Publication {
-                    document: wire.document,
+                .try_send(Call {
+                    tool,
+                    input,
                     reply,
                     generation,
                 })
-                .map_err(|_| "Visual publication queue unavailable")?;
-            active.publications += 1;
+                .map_err(|_| "Too many calls are waiting")?;
+            *active.accepted.entry(tool.name).or_default() += 1;
             capability
                 .receipts
                 .insert(wire.request_id.clone(), (signature, None));
@@ -456,11 +463,11 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                     break result;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err("Visual publication was not saved".into());
+                    break Err("The call was not finished".into());
                 }
                 Err(mpsc::RecvTimeoutError::Timeout)
                     if started.elapsed() < Duration::from_secs(30) => {}
-                Err(_) => break Err("Visual publication timed out".into()),
+                Err(_) => break Err("The call timed out".into()),
             }
         };
         let value = match result {
@@ -489,14 +496,10 @@ pub fn check(source: &str) -> Result<Value, String> {
     Ok(json!({"ok":true,"tree":tree}))
 }
 
-fn publish_with_environment(
-    input: Value,
-    environment: &HashMap<String, String>,
-) -> Result<Value, String> {
-    if !input.is_object() {
-        return Err("Visual input must be an object".into());
-    }
-    for field in ["title", "id", "requestId"] {
+/// The document `visual_show` publishes. Without an id, a retry of the same
+/// request gets the same one.
+fn visual_document(request_id: &str, input: &Value) -> Result<VisualDocument, String> {
+    for field in ["title", "id"] {
         if input.get(field).is_some_and(|value| !value.is_string()) {
             return Err(format!("{field} must be a string"));
         }
@@ -504,13 +507,6 @@ fn publish_with_environment(
     let source = input["source"]
         .as_str()
         .ok_or("source must be a JavaScript string")?;
-    let request_id = input["requestId"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
-    if request_id.is_empty() || request_id.len() > 128 {
-        return Err("Request id must contain 1–128 bytes".into());
-    }
     let document_id = Sha256::digest(request_id.as_bytes())
         .iter()
         .take(16)
@@ -525,24 +521,61 @@ fn publish_with_environment(
         source: source.to_owned(),
     };
     valid_document(&document)?;
+    Ok(document)
+}
+
+/// Checks a call and completes its input. Refuses a tool the app cannot run,
+/// such as the ones `mcp_response` answers by itself.
+fn prepare(name: &str, request_id: &str, input: &Value) -> Result<(&'static Tool, Value), String> {
+    let tool = toolbox::find(name).ok_or_else(|| format!("Unknown tool: {name}"))?;
+    let input = match tool.name {
+        "visual_show" => {
+            serde_json::to_value(visual_document(request_id, input)?).map_err(|e| e.to_string())?
+        }
+        _ => return Err(format!("{name} does not run in the app")),
+    };
+    Ok((tool, input))
+}
+
+/// Sends a call to the app and waits until the turn has run it.
+fn call_tool(
+    name: &str,
+    mut input: Value,
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let request_id = match input
+        .as_object_mut()
+        .ok_or("Tool input must be an object")?
+        .remove("requestId")
+    {
+        Some(Value::String(id)) => id,
+        Some(_) => return Err("requestId must be a string".into()),
+        None => format!("{:032x}", rand::random::<u128>()),
+    };
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err("Request id must contain 1–128 bytes".into());
+    }
+    // The app checks again. A bad input fails here without a session.
+    let (_, prepared) = prepare(name, &request_id, &input)?;
     let get = |key| {
         environment
             .get(key)
-            .ok_or("Visual publication requires a running HyprCode session")
+            .ok_or("This tool needs a running HyprCode session")
     };
     let endpoint: SocketAddr = get(ENV_ENDPOINT)?
         .parse()
-        .map_err(|_| "Invalid visual endpoint")?;
+        .map_err(|_| "Invalid tool endpoint")?;
     if !endpoint.ip().is_loopback() {
-        return Err("Visual endpoint must be loopback".into());
+        return Err("Tool endpoint must be loopback".into());
     }
     let wire = Wire {
         session: get(ENV_SESSION)?
             .parse()
-            .map_err(|_| "Invalid visual session")?,
+            .map_err(|_| "Invalid tool session")?,
         token: get(ENV_TOKEN)?.clone(),
         request_id,
-        document,
+        tool: name.to_owned(),
+        input,
     };
     let mut stream =
         TcpStream::connect_timeout(&endpoint, Duration::from_secs(3)).map_err(|e| e.to_string())?;
@@ -562,26 +595,29 @@ fn publish_with_environment(
     BufReader::new(stream.take(MAX_WIRE_BYTES as u64))
         .read_line(&mut response)
         .map_err(|e| e.to_string())?;
-    let response: Value =
-        serde_json::from_str(&response).map_err(|_| "Visual session closed without a response")?;
+    let response: Value = serde_json::from_str(&response)
+        .map_err(|_| "HyprCode closed the call without a response")?;
     if response["ok"] != true {
         return Err(response["error"]
             .as_str()
-            .unwrap_or("Visual publication failed")
+            .unwrap_or("The call failed")
             .into());
     }
     let mut response = response;
-    response["embed"] = json!(embed(&wire.document));
-    response["placement"] = json!(
-        "Put the embed line on its own line in your final reply, where this visual belongs. Do not describe or restate the visual around it."
-    );
+    if name == "visual_show" {
+        response["embed"] = json!(embed(&prepared));
+        response["placement"] = json!(
+            "Put the embed line on its own line in your final reply, where this visual belongs. Do not describe or restate the visual around it."
+        );
+    }
     Ok(response)
 }
 
 /// The Markdown line that places a published visual in an answer's prose.
-fn embed(document: &VisualDocument) -> String {
-    let caption: String = document
-        .title
+fn embed(document: &Value) -> String {
+    let caption: String = document["title"]
+        .as_str()
+        .unwrap_or_default()
         .chars()
         .map(|c| {
             if matches!(c, '[' | ']' | '\n' | '\r') {
@@ -591,7 +627,11 @@ fn embed(document: &VisualDocument) -> String {
             }
         })
         .collect();
-    format!("![{}](visual:{})", caption.trim(), document.id)
+    format!(
+        "![{}](visual:{})",
+        caption.trim(),
+        document["id"].as_str().unwrap_or_default()
+    )
 }
 
 fn current_environment() -> HashMap<String, String> {
@@ -682,7 +722,7 @@ pub fn client(args: &[String]) -> Result<Value, String> {
                 .ok_or("source must be a JavaScript string")?,
         )
     } else {
-        publish_with_environment(input, &current_environment())
+        call_tool("visual_show", input, &current_environment())
     }
 }
 
@@ -763,8 +803,7 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
                     .as_str()
                     .ok_or("source must be a JavaScript string".into())
                     .and_then(check),
-                "visual_show" => publish_with_environment(input, environment),
-                _ => Err("Unknown native visual tool".into()),
+                name => call_tool(name, input, environment),
             };
             Ok(match result {
                 Ok(value) => {
@@ -819,6 +858,63 @@ mod tests {
     fn input() -> Value {
         json!({"source":"return () => visual.text('Hello');","title":"Hello","requestId":"test-request","id":"hello"})
     }
+    fn publish(input: Value, environment: &HashMap<String, String>) -> Result<Value, String> {
+        call_tool("visual_show", input, environment)
+    }
+    /// Sends a request without the checks an honest helper does first.
+    fn send(environment: &HashMap<String, String>, request_id: &str, tool: &str) -> Value {
+        let mut stream = TcpStream::connect(&environment[ENV_ENDPOINT]).unwrap();
+        let wire = json!({
+            "session": environment[ENV_SESSION].parse::<i64>().unwrap(),
+            "token": environment[ENV_TOKEN], "request_id": request_id,
+            "tool": tool, "input": {"source": "return () => visual.text('Hi');"},
+        });
+        writeln!(stream, "{wire}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).unwrap();
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    #[test]
+    fn the_app_refuses_tools_it_cannot_run() {
+        let server = Server::start(85).unwrap();
+        let environment = server.environment(std::path::Path::new("/test/app"));
+        for tool in ["delete_everything", "visual_docs", ""] {
+            let answer = send(&environment, "one", tool);
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(call_tool(tool, json!({}), &environment).is_err());
+        }
+        assert!(call_tool("visual_show", json!([]), &environment).is_err());
+        assert!(server.drain().is_empty());
+        // The refused calls did not use up the request id.
+        let worker = std::thread::spawn(move || send(&environment, "one", "visual_show"));
+        let call = server.calls.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(call.tool.name, "visual_show");
+        assert!(serde_json::from_value::<VisualDocument>(call.input).is_ok());
+        call.reply.send(Ok(json!({}))).unwrap();
+        assert_eq!(worker.join().unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn a_turn_accepts_a_limited_number_of_calls() {
+        let server = Server::start(86).unwrap();
+        let environment = server.environment(std::path::Path::new("/test/app"));
+        let worker = std::thread::spawn(move || {
+            (0..=MAX_CALLS)
+                .map(|n| send(&environment, &n.to_string(), "visual_show"))
+                .collect::<Vec<_>>()
+        });
+        for _ in 0..MAX_CALLS {
+            let call = server.calls.recv_timeout(Duration::from_secs(3)).unwrap();
+            call.reply.send(Ok(json!({}))).unwrap();
+        }
+        let answers = worker.join().unwrap();
+        assert!(answers[..MAX_CALLS]
+            .iter()
+            .all(|answer| answer["ok"] == true));
+        let last = answers[MAX_CALLS]["error"].as_str().unwrap();
+        assert!(last.contains("limit"), "{last}");
+    }
 
     #[test]
     fn visualize_prompt_uses_native_tools_without_invoking_a_same_named_skill() {
@@ -862,21 +958,17 @@ mod tests {
         let server = Server::start(42).unwrap();
         let environment = server.environment(std::path::Path::new("/test/monocode-gpui"));
         let child_environment = environment.clone();
-        let worker =
-            std::thread::spawn(move || publish_with_environment(input(), &child_environment));
-        let publication = server
-            .publications
-            .recv_timeout(Duration::from_secs(3))
-            .unwrap();
-        assert_eq!(publication.document.title, "Hello");
+        let worker = std::thread::spawn(move || publish(input(), &child_environment));
+        let publication = server.calls.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(publication.input["title"], "Hello");
         assert!(!worker.is_finished());
         publication.reply.send(Ok(json!({"id":"hello"}))).unwrap();
         assert_eq!(worker.join().unwrap().unwrap()["result"]["id"], "hello");
-        assert!(publish_with_environment(input(), &environment).is_ok());
+        assert!(publish(input(), &environment).is_ok());
         assert!(server.drain().is_empty());
         let mut changed = input();
         changed["source"] = "return () => visual.text('Changed');".into();
-        assert!(publish_with_environment(changed, &environment)
+        assert!(publish(changed, &environment)
             .unwrap_err()
             .contains("already used"));
     }
@@ -886,23 +978,20 @@ mod tests {
         let server = Server::start(7).unwrap();
         let mut environment = server.environment(std::path::Path::new("/test/app"));
         environment.insert(ENV_SESSION.into(), "8".into());
-        assert!(publish_with_environment(input(), &environment).is_err());
+        assert!(publish(input(), &environment).is_err());
         assert!(server.drain().is_empty());
         environment.insert(ENV_SESSION.into(), "7".into());
         drop(server);
         std::thread::sleep(Duration::from_millis(30));
-        assert!(publish_with_environment(input(), &environment).is_err());
+        assert!(publish(input(), &environment).is_err());
     }
 
     #[test]
     fn publication_reports_persistence_failure() {
         let server = Server::start(3).unwrap();
         let environment = server.environment(std::path::Path::new("/test/app"));
-        let worker = std::thread::spawn(move || publish_with_environment(input(), &environment));
-        let publication = server
-            .publications
-            .recv_timeout(Duration::from_secs(3))
-            .unwrap();
+        let worker = std::thread::spawn(move || publish(input(), &environment));
+        let publication = server.calls.recv_timeout(Duration::from_secs(3)).unwrap();
         publication.reply.send(Err("Saving failed".into())).unwrap();
         assert!(worker
             .join()
@@ -970,12 +1059,8 @@ mod tests {
         let server = Server::start(83).unwrap();
         let environment = server.environment(std::path::Path::new("/test/app"));
         let child_environment = environment.clone();
-        let worker =
-            std::thread::spawn(move || publish_with_environment(input(), &child_environment));
-        let old = server
-            .publications
-            .recv_timeout(Duration::from_secs(3))
-            .unwrap();
+        let worker = std::thread::spawn(move || publish(input(), &child_environment));
+        let old = server.calls.recv_timeout(Duration::from_secs(3)).unwrap();
         drop(server);
         let next = Server::start(83).unwrap();
         assert_eq!(
