@@ -254,8 +254,14 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "Pane: Split Right",
+        command: "Changes: Toggle",
         keys: "⌘D",
+        when: "!editorFocus",
+        fixed: false,
+    },
+    Binding {
+        command: "Pane: Split Right",
+        keys: "⌘\\",
         when: "!editorFocus",
         fixed: false,
     },

@@ -167,7 +167,7 @@ impl PaneNode {
         matches!(self, PaneNode::Split { .. })
     }
 
-    /// cmd-d / shift-cmd-d: a new pane after the focused one.
+    /// cmd-\ / shift-cmd-d: a new pane after the focused one.
     pub fn split_pane(&self, focused: i64, dir: SplitDir, new: i64) -> PaneNode {
         match self {
             PaneNode::Leaf { id } if *id == focused => split(dir, vec![self.clone(), leaf(new)]),

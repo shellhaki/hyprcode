@@ -255,11 +255,7 @@ impl Shell {
             )];
         }
         let lanes = self.lanes_shown();
-        let card = if let Some(input) = self.starter_input(cx) {
-            self.starter_body(input, cx)
-        } else {
-            self.workspace_content(right_shown, right_width, full, window, cx)
-        };
+        let card = self.workspace_content(right_shown, right_width, full, window, cx);
         let card = if lanes {
             div()
                 .flex_1()
@@ -809,7 +805,15 @@ impl Shell {
                                     }))
                                     .into_any_element()
                             } else {
-                                let body = self.workspace_body(window, cx);
+                                // The first screen has the terminal and the side panel too.
+                                let body = match self.starter_input(cx) {
+                                    Some(input) => div()
+                                        .size_full()
+                                        .flex()
+                                        .child(self.starter_body(input, cx))
+                                        .into_any_element(),
+                                    None => self.workspace_body(window, cx),
+                                };
                                 self.with_dock(body, window, cx)
                             }
                         }),

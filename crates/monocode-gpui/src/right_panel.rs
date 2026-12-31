@@ -194,7 +194,7 @@ pub(crate) fn diff_stat(
         .debug_selector(|| "project-diff-stat".into())
         .role(Role::Button)
         .aria_label(format!(
-            "Open Changes: {added} lines added, {deleted} lines deleted"
+            "Changes: {added} lines added, {deleted} lines deleted"
         ))
         .w(px(width))
         .h(px(24.))

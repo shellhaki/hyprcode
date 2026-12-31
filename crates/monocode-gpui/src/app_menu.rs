@@ -139,6 +139,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Session Sidebar", ToggleRightPanel),
+            MenuItem::action("Toggle Changes", ToggleChanges),
             MenuItem::action("Toggle Layout", ToggleLayout),
             MenuItem::action("Toggle Lanes", ToggleLanes),
             MenuItem::action("Next Agent That Needs You", NextWaitingAgent),

@@ -123,6 +123,7 @@ actions!(
         MoveProjectForward,
         SwitchModel,
         ToggleRightPanel,
+        ToggleChanges,
         SplitRight,
         SplitDown,
         FocusPaneLeft,
@@ -253,7 +254,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-alt-shift-right"), MoveProjectForward, context),
         KeyBinding::new(&format!("{modifier}-."), SwitchModel, context),
         KeyBinding::new(&format!("{modifier}-shift-b"), ToggleRightPanel, context),
-        KeyBinding::new(&format!("{modifier}-d"), SplitRight, context),
+        KeyBinding::new(&format!("{modifier}-d"), ToggleChanges, context),
+        KeyBinding::new(&format!("{modifier}-\\"), SplitRight, context),
         KeyBinding::new(&format!("{modifier}-j"), ToggleTerminal, context),
         KeyBinding::new(&format!("{modifier}-shift-j"), SplitTerminal, context),
         KeyBinding::new(&format!("{modifier}-`"), NewTerminal, context),
@@ -3597,7 +3599,7 @@ impl Shell {
             cx.notify();
         }
     }
-    /// cmd-d / shift-cmd-d: a new session beside the focused pane, with the
+    /// cmd-\ / shift-cmd-d: a new session beside the focused pane, with the
     /// focused session's provider.
     fn split_session(&mut self, dir: SplitDir, cx: &mut Context<Self>) {
         if self.app_view_open() || self.workspace.active.is_none() {
@@ -5297,15 +5299,45 @@ impl Shell {
             })
             .into_any()
     }
-    fn project_diff_stat(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let width = self.diff_stat_room(cx);
-        // With no Changes tab, the stat marks the open Changes pane.
-        let selected = self.workspace.right_panel_open
+    fn changes_shown(&self, cx: &App) -> bool {
+        self.workspace.right_panel_open
             && !self.app_view_open()
             && self
                 .right_panel
                 .as_ref()
-                .is_some_and(|p| p.read(cx).tab() == crate::right_panel::RightTab::Changes);
+                .is_some_and(|p| p.read(cx).tab() == crate::right_panel::RightTab::Changes)
+    }
+    /// Changes: Toggle (cmd-d), and a click on the title bar's line counts.
+    fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_view_open() {
+            return;
+        }
+        self.ensure_right_panel(window, cx);
+        if self.workspace.classic_layout {
+            let changes = classic_sidebar::ClassicSidebarTab::Changes;
+            self.select_classic_sidebar_tab(changes, window, cx);
+            return;
+        }
+        if self.changes_shown(cx) {
+            self.set_right_panel_open(false, window, cx);
+        } else {
+            let panel = self.right_panel.clone().unwrap();
+            let previous = panel.read(cx).tab();
+            let changes = crate::right_panel::RightTab::Changes;
+            if previous != changes {
+                self.corner_reveal = Some(crate::project_tabs::TabReveal::new(changes, previous));
+            }
+            panel.update(cx, |panel, cx| panel.select(changes, cx));
+            self.set_right_panel_open(true, window, cx);
+            panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
+        }
+        self.invalidate_chrome(cx);
+        cx.notify();
+    }
+    fn project_diff_stat(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let width = self.diff_stat_room(cx);
+        // With no Changes tab, the stat marks the open Changes pane.
+        let selected = self.changes_shown(cx);
         (width > 0.).then(|| {
             crate::right_panel::diff_stat(self.git.read(cx).stats.as_ref(), width)
                 .when(selected, |d| d.bg(content(0.1)))
@@ -5313,21 +5345,9 @@ impl Shell {
                     d.cursor_pointer()
                         .hover(|s| s.bg(content(0.1)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ensure_right_panel(window, cx);
-                            let panel = this.right_panel.clone().unwrap();
-                            let previous = panel.read(cx).tab();
-                            let changes = crate::right_panel::RightTab::Changes;
-                            if previous != changes {
-                                this.corner_reveal =
-                                    Some(crate::project_tabs::TabReveal::new(changes, previous));
-                            }
-                            panel.update(cx, |panel, cx| panel.select(changes, cx));
-                            this.set_right_panel_open(true, window, cx);
-                            panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
-                            this.invalidate_chrome(cx);
-                            cx.notify();
-                        }))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_changes(window, cx)),
+                        )
                 })
                 .into_any_element()
         })
@@ -9219,6 +9239,9 @@ impl Render for Shell {
                     this.toggle_right_panel(window, cx)
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleChanges, window, cx| this.toggle_changes(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
                 if this.app_view_open() || this.settings.is_some() || this.mono_active(cx) {
                     return;
@@ -12781,7 +12804,7 @@ mod tests {
             cx.debug_bounds(count_selector).is_none(),
             "a single pane has no count badge"
         );
-        cx.simulate_keystrokes("cmd-d");
+        cx.simulate_keystrokes("cmd-\\");
         cx.run_until_parked();
         let new = window
             .update(cx, |shell, _, _| {
@@ -13080,7 +13103,7 @@ mod tests {
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-d");
+        cx.simulate_keystrokes("cmd-\\");
         cx.run_until_parked();
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let new = window
@@ -13252,7 +13275,7 @@ mod tests {
                 assert_eq!(shell.viewport_width, 1000.);
             })
             .unwrap();
-        cx.simulate_keystrokes("cmd-d");
+        cx.simulate_keystrokes("cmd-\\");
         cx.run_until_parked();
         let new = window
             .update(cx, |shell, _, cx| {
@@ -13270,7 +13293,7 @@ mod tests {
             .update(cx, |shell, _, _| assert!(shell.workspace.sidebar_visible))
             .unwrap();
         // A sidebar the user hid stays hidden when room comes back.
-        cx.simulate_keystrokes("cmd-d");
+        cx.simulate_keystrokes("cmd-\\");
         cx.run_until_parked();
         // Collapsed for the split; shown, then hidden again by hand.
         cx.simulate_keystrokes("cmd-b cmd-b");
@@ -13307,7 +13330,7 @@ mod tests {
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        for keys in ["cmd-d", "cmd-shift-d"] {
+        for keys in ["cmd-\\", "cmd-shift-d"] {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
             window
@@ -13343,7 +13366,7 @@ mod tests {
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         // Wide enough for two panes beside the sidebar.
-        cx.simulate_keystrokes("cmd-d");
+        cx.simulate_keystrokes("cmd-\\");
         cx.run_until_parked();
         window
             .update(cx, |shell, _, _| assert!(shell.workspace.sidebar_visible))

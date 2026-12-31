@@ -915,7 +915,7 @@ impl Workspace {
         }
         true
     }
-    /// cmd-d: a new session beside the focused pane.
+    /// cmd-\: a new session beside the focused pane.
     pub fn split(&mut self, new: i64, dir: SplitDir) {
         let Some(focused) = self.active else {
             self.open(new);

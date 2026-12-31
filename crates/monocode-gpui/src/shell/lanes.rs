@@ -2142,6 +2142,38 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn the_first_screen_shows_the_terminal_and_the_changes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        monocode_core::scm::git_init(&dir.path().to_string_lossy()).unwrap();
+        let window = fresh(cx, &dir.path().to_string_lossy(), vec![Kind::Claude]);
+        cx.update(crate::terminal::bind);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1400.), px(800.)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("starter-title").is_some());
+        for shown in [true, false] {
+            visual.simulate_keystrokes("cmd-j");
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            assert_eq!(visual.debug_bounds("terminal-dock").is_some(), shown);
+        }
+        for shown in [true, false] {
+            visual.simulate_keystrokes("cmd-d");
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            assert_eq!(visual.debug_bounds("right-panel-frame").is_some(), shown);
+        }
+        for shown in [true, false] {
+            let counts = visual.debug_bounds("project-diff-stat").unwrap();
+            visual.simulate_click(counts.center(), Default::default());
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            assert_eq!(visual.debug_bounds("right-panel-frame").is_some(), shown);
+        }
+        assert!(visual.debug_bounds("starter-title").is_some());
+    }
+
+    #[gpui::test]
     fn no_project_has_a_picker_and_no_saved_chat(cx: &mut gpui::TestAppContext) {
         let window = fresh(cx, "", vec![Kind::Claude]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
