@@ -18,7 +18,7 @@ The first version of HyprCode.
 - Tools for every agent, with Always, Ask or Never for each.
 - Glass themes, or any colour you pick.
 - Check results beside a pull request, with a link to each check.
-- PDFs and a browser beside the chat, on a Mac.
+- PDFs beside the chat, on a Mac.
 - The Git branch of the open folder at the bottom of the window.
 - OpenCode asks in plain words, and can be allowed for the whole session.
 - Command D opens and closes Changes. Splitting a pane is now Command \.
