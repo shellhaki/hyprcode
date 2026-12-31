@@ -4889,6 +4889,15 @@ impl Shell {
             {
                 self.panel_terminal(window, cx)
             } else {
+                #[cfg(target_os = "macos")]
+                if panel.read(cx).browser_open() {
+                    panel.into_any_element()
+                } else {
+                    panel
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                }
+                #[cfg(not(target_os = "macos"))]
                 panel
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element()
@@ -8862,6 +8871,27 @@ impl Render for Shell {
             let classic = self.workspace.boxy_layout();
             let tab_width = self.project_tabs_width(cx);
             panel.update(cx, |p, cx| {
+                #[cfg(target_os = "macos")]
+                p.sync_browser(
+                    &self.workspace.project,
+                    !right_shown
+                        || self.mono_active(cx)
+                        || self.menu.is_some()
+                        || self.quick_open.is_some()
+                        || self.session_preview.is_some()
+                        || self.background_dialog.is_some()
+                        || self.link_dialog.is_some()
+                        || self.action_dialog.is_some()
+                        || self.remote_project_picker.is_some()
+                        || self.app_search.is_some()
+                        || self.folder_picker.is_some()
+                        || self.image_lightbox.is_some()
+                        || self.notification_state.whats_new.is_some()
+                        || self.resources.read(cx).is_open()
+                        || crate::accounts::get(cx)
+                            .is_some_and(|accounts| accounts.read(cx).has_modal_auth()),
+                    cx,
+                );
                 p.set_top_inset(if classic { TITLE_BAR_HEIGHT } else { 0. }, cx);
                 p.set_tab_width(tab_width, cx);
                 p.set_show_excluded(self.workspace.preferences.show_excluded_files, cx);
@@ -10734,6 +10764,44 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn browser_hides_while_a_menu_is_open(cx: &mut TestAppContext) {
+        let (window, _, id) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                cx.set_reduce_motion(true);
+                shell.set_right_panel_open(true, w, cx);
+                shell.right_panel.as_ref().unwrap().update(cx, |panel, cx| {
+                    panel.select(crate::right_panel::RightTab::Files, cx);
+                });
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let toggle = visual.debug_bounds("browser-toggle").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browser-viewport").is_some());
+        window
+            .update(visual, |shell, w, cx| {
+                shell.open_menu(
+                    MenuTarget::Tab(id),
+                    Anchor::Point(gpui::point(px(600.), px(5.))),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browser-viewport").is_none());
+        window
+            .update(visual, |shell, _, cx| shell.close_menu(cx))
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browser-viewport").is_some());
     }
 
     #[gpui::test]

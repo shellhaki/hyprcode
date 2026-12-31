@@ -70,6 +70,9 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <key>MonocodeNativeVersion</key><string>$native_version</string>
 <key>CFBundleIconFile</key><string>HyprCode.icns</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
+<key>NSAppTransportSecurity</key><dict>
+<key>NSAllowsLocalNetworking</key><true/>
+</dict>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

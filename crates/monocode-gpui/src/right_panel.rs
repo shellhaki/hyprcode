@@ -1,6 +1,9 @@
 //! Sidebar.tsx's inset `RightPanel`: the project tools beside the card, with
 //! reorderable Explorer / Changes / History tabs in the title bar, and a
 //! trailing Terminal tab when the terminal lives in the panel.
+#[cfg(target_os = "macos")]
+mod browser;
+
 use crate::{
     changes::Changes,
     explorer::Explorer,
@@ -244,6 +247,8 @@ impl Render for ProjectTabs {
 }
 
 pub(crate) struct RightPanel {
+    #[cfg(target_os = "macos")]
+    browser: Option<Entity<browser::Browser>>,
     pub tabs: Entity<ProjectTabs>,
     pub explorer: Entity<Explorer>,
     pub changes: Entity<Changes>,
@@ -293,6 +298,8 @@ impl RightPanel {
             _subscription: cx.observe(&panel, |_, _, cx| cx.notify()),
         });
         Self {
+            #[cfg(target_os = "macos")]
+            browser: None,
             tabs,
             focus: cx.focus_handle(),
             explorer,
@@ -359,10 +366,18 @@ impl RightPanel {
         if self.shown == shown {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if !shown && self.browser.take().is_some() {
+            cx.notify();
+        }
         self.shown = shown;
         self.sync_panes(cx);
     }
     pub(crate) fn select(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            self.browser = None;
+        }
         if self.tab != tab {
             self.reveal = Some(TabReveal::new(tab, self.tab));
         }
@@ -382,6 +397,8 @@ impl RightPanel {
             Some(tab) => (true, tab),
             None => (self.shown, self.tab),
         };
+        #[cfg(target_os = "macos")]
+        let shown = shown && self.browser.is_none();
         self.explorer.update(cx, |e, cx| {
             e.set_enabled(shown && tab == RightTab::Files, cx)
         });
@@ -607,6 +624,19 @@ impl Render for RightPanel {
                 .into_any_element(),
             // The shell paints the terminal over this pane.
             RightTab::Terminal => div().into_any_element(),
+        };
+        #[cfg(target_os = "macos")]
+        let pane = if self.tab == RightTab::Files {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.browser.clone().map_or(pane, |b| b.into_any_element()))
+                .child(self.browser_bar(_cx))
+                .into_any_element()
+        } else {
+            pane
         };
         div()
             .id("right-panel")
