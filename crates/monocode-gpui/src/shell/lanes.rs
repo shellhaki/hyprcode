@@ -1214,14 +1214,21 @@ impl Shell {
         };
         let body = body.child(
             div()
+                .w_full()
+                .max_w(px(640.))
+                .child(icon("hare-small.svg", 40.).text_color(content(1.))),
+        );
+        let body = body.child(
+            div()
                 .id("starter-title")
                 .debug_selector(|| "starter-title".into())
                 .role(Role::Heading)
                 .aria_label(title.clone())
                 .w_full()
                 .max_w(px(640.))
-                .text_size(px(18.))
-                .line_height(px(26.))
+                .text_size(px(26.))
+                .line_height(px(32.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(1.))
                 .line_clamp(2)
                 .text_ellipsis()
@@ -2143,9 +2150,14 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn the_first_screen_shows_the_terminal_and_the_changes(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        monocode_core::scm::git_init(&dir.path().to_string_lossy()).unwrap();
-        let window = fresh(cx, &dir.path().to_string_lossy(), vec![Kind::Claude]);
+        let dir = std::env::temp_dir().join(format!("hypr-first-screen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status();
+        assert!(git.unwrap().success());
+        let window = fresh(cx, &dir.to_string_lossy(), vec![Kind::Claude]);
         cx.update(crate::terminal::bind);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.simulate_resize(gpui::size(px(1400.), px(800.)));
@@ -2171,6 +2183,19 @@ pub(super) mod tests {
             assert_eq!(visual.debug_bounds("right-panel-frame").is_some(), shown);
         }
         assert!(visual.debug_bounds("starter-title").is_some());
+        assert!(visual.debug_bounds("open-chats").is_none());
+        visual.simulate_keystrokes("cmd-b");
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let chats = visual.debug_bounds("open-chats").unwrap();
+        visual.simulate_click(chats.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.workspace.sidebar_visible)
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

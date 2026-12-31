@@ -4761,7 +4761,7 @@ impl Shell {
         }
     }
     fn navigation_width(&self) -> f32 {
-        let closed = self.traffic_lights() + 3. * 24.;
+        let closed = self.traffic_lights() + 3. * 24. + self.chats_label_width();
         if self.workspace.classic_layout {
             return if self.workspace.project_rail_open || self.settings.is_some() {
                 self.project_rail_drawn_width().max(closed + 6.)
@@ -4775,6 +4775,14 @@ impl Shell {
     /// overhangs the sidebar.
     fn strip_lead(&self, cx: &App) -> f32 {
         (self.navigation_width() - self.left_sidebar_width(cx)).max(0.)
+    }
+    /// With Lanes the sidebar starts closed, so its button says what it opens.
+    fn chats_label_width(&self) -> f32 {
+        if self.lanes_shown() && !self.workspace.classic_layout && self.sidebar_fraction == 0. {
+            44.
+        } else {
+            0.
+        }
     }
     /// The traffic lights, sidebar toggle and visit arrows, spanning the
     /// open sidebar so the arrows sit at its edge.
@@ -4804,6 +4812,30 @@ impl Shell {
                     .flex_shrink_0(),
             )
             .child(self.sidebar_toggle(cx))
+            .when(self.chats_label_width() > 0., |d| {
+                d.child(
+                    div()
+                        .id("open-chats")
+                        .debug_selector(|| "open-chats".into())
+                        .cursor_pointer()
+                        .w(px(self.chats_label_width()))
+                        .h(px(24.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .pl(px(3.))
+                        .rounded_md()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(0.85))
+                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_primary_sidebar(window, cx)
+                        }))
+                        .child("Chats"),
+                )
+            })
             // The logo floats in the drag area, so it takes no room of its own
             // and disappears with the gap when the sidebar closes.
             .child(

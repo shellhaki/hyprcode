@@ -296,7 +296,8 @@ fn text_strength(alpha: f32, weakest: f32) -> f32 {
     } else if alpha < 0.3 {
         0.2 + (alpha - 0.2) * (weakest - 0.2) / (0.3 - 0.2)
     } else {
-        weakest + (alpha - 0.3) * (1. - weakest) / (1. - 0.3)
+        // Lifts the middle strengths, which looked dim on dark glass.
+        weakest + ((alpha - 0.3) / (1. - 0.3)).min(1.).powf(0.6) * (1. - weakest)
     }
 }
 /// WCAG relative luminance, ignoring alpha.
