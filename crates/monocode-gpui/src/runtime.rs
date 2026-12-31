@@ -17,6 +17,7 @@ mod follow_up_tests;
 mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
+mod hstack;
 mod persistence;
 pub(crate) mod remote;
 mod tools;
@@ -611,7 +612,7 @@ fn run_turn_using(
             }
         }
         let cwd = cwd.to_owned();
-        let request = Request {
+        let mut request = Request {
             kind,
             binary,
             cwd: cwd.clone().into(),
@@ -619,6 +620,12 @@ fn run_turn_using(
             provider_id: provider_id.clone(),
             model: settings.model.clone(),
             settings,
+        };
+        let introduction = if request.settings.hstack_enabled && !raw_native_command {
+            let root = monocode_core::skills::hstack::resolve(&cwd, kind.id())?;
+            hstack::introduce(&*locked(&store)?, summary.id, &mut request, root)?
+        } else {
+            None
         };
         let mut tool_rows = std::collections::HashMap::new();
         // The running-work list attributes the provider and its tools to this session.
@@ -956,6 +963,13 @@ fn run_turn_using(
             })
         });
         drop(visual_bridge);
+        if result.is_ok()
+            && !cancel.load(Ordering::Relaxed)
+            && let Some(key) = introduction
+            && let Some(id) = provider_id.as_deref().filter(|id| !id.is_empty())
+        {
+            locked(&store)?.save_setting(&key, id)?;
+        }
         if result.is_ok()
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {

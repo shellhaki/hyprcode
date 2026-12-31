@@ -582,6 +582,7 @@ impl Protocol {
                     _ => false,
                 };
                 if replace {
+                    self.request.introduce_hstack();
                     return self.acp_new(stdin);
                 }
             }

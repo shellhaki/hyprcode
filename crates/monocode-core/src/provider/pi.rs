@@ -377,6 +377,9 @@ impl Protocol {
                         .as_str()
                         .or_else(|| v["data"]["session_id"].as_str())
                     {
+                        if self.request.provider_id.as_deref() != Some(id) {
+                            self.request.introduce_hstack();
+                        }
                         events.push(Event::SessionId(id.into()));
                     }
                     let model = &v["data"]["model"];

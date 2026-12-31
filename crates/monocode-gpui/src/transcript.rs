@@ -160,6 +160,7 @@ enum Body {
     GitAction(Arc<git_turns::GitCard>),
     Tool {
         call: Box<ToolCall>,
+        guide: Option<String>,
         group: Option<usize>,
         tail: bool,
         /// Its phase is still the live end of the turn.
@@ -949,6 +950,10 @@ impl TranscriptView {
                 serde_json::from_str::<ToolCall>(&text).ok()
             })
             .map(|tool| {
+                let guides = monocode_core::skills::hstack::guide_names(&tool);
+                if !guides.is_empty() {
+                    return phases::guide_label(&guides);
+                }
                 let shown = tool.presentation_in(Some(cwd));
                 [shown.action, shown.target]
                     .into_iter()
@@ -3609,6 +3614,7 @@ impl TranscriptView {
                     key: (0, 0),
                     body: Body::Tool {
                         call: Box::new(tool),
+                        guide: activity.guide_label(at),
                         group: phase.filter(|_| grouped).map(|group| group.start),
                         tail: phase.is_none_or(|group| group.last == at),
                         live: active,
@@ -5130,6 +5136,7 @@ impl TranscriptView {
             }
             Body::Tool {
                 call,
+                guide,
                 group,
                 tail,
                 live,
@@ -5164,8 +5171,11 @@ impl TranscriptView {
                                 ),
                             )
                         } else {
-                            let glyph =
-                                crate::activity::summary(std::slice::from_ref(&*call), false).1;
+                            let glyph = if guide.is_some() {
+                                "ai-idea"
+                            } else {
+                                crate::activity::summary(std::slice::from_ref(&*call), false).1
+                            };
                             let (face, mark, _) = crate::tab_tile::activity_face(glyph);
                             crate::tab_tile::mark_tile(&tile, face, mark)
                         };
@@ -5183,7 +5193,19 @@ impl TranscriptView {
                         div()
                             .when(tiled, |d| d.min_w_0().flex_1())
                             .opacity(step_opacity)
-                            .child(self.tool(*call, message_start, tiled, cx)),
+                            .child(if let Some(label) = guide {
+                                div()
+                                    .h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(content(0.7))
+                                    .child(div().truncate().child(label))
+                                    .into_any_element()
+                            } else {
+                                self.tool(*call, message_start, tiled, cx)
+                            }),
                     )
                     .into_any_element()
             }

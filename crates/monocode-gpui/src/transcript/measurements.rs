@@ -345,18 +345,21 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
             (
                 Body::Tool {
                     call,
+                    guide,
                     group,
                     tail,
                     live,
                 },
                 Body::Tool {
                     call: other_call,
+                    guide: other_guide,
                     group: other_group,
                     tail: other_tail,
                     live: other_live,
                 },
             ) => {
                 call == other_call
+                    && guide == other_guide
                     && group == other_group
                     && tail == other_tail
                     && live == other_live

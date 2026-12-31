@@ -107,6 +107,7 @@ fn tint(color: u32, alpha: f32) -> gpui::Hsla {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ComposerMenu {
+    Hstack,
     Add,
     Model,
     /// ModelPicker's recent models, on right-click or `App: Switch Model`.
@@ -221,6 +222,7 @@ pub(crate) struct Conversation {
     /// ⌘ (Ctrl elsewhere) as last seen, which flips Queue and Steer.
     send_alternate: bool,
     menu: Option<OpenMenu>,
+    hstack_anchor: AnchorSlot,
     add_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
@@ -774,6 +776,7 @@ impl Conversation {
             send_morph: Default::default(),
             send_alternate: false,
             menu: None,
+            hstack_anchor: AnchorSlot::default(),
             add_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
@@ -1298,6 +1301,9 @@ impl Conversation {
                 settings.prepared_prompt = Some(prepared);
             }
         }
+        settings.hstack_enabled = cx
+            .try_global::<crate::settings::Preferences>()
+            .is_none_or(|p| p.hstack_enabled);
         settings.disable_claude_hooks = cx
             .try_global::<crate::settings::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
@@ -2182,6 +2188,14 @@ impl Conversation {
             .detach();
     }
     fn menu_choice(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == "hstack-toggle" {
+            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                prefs.hstack_enabled = !prefs.hstack_enabled
+            });
+            self.menu = None;
+            cx.notify();
+            return;
+        }
         if self.git_action_choice(id, cx) {
             return;
         }
@@ -2548,6 +2562,7 @@ impl Conversation {
     }
     fn anchor(&self, kind: ComposerMenu) -> &AnchorSlot {
         match kind {
+            ComposerMenu::Hstack => &self.hstack_anchor,
             ComposerMenu::Add => &self.add_anchor,
             ComposerMenu::Model | ComposerMenu::Recent => &self.model_anchor,
             ComposerMenu::Access => &self.access_anchor,
@@ -2717,6 +2732,46 @@ impl Conversation {
                     ],
                     240.,
                     MenuStyle::Settings,
+                )
+            }
+            ComposerMenu::Hstack => {
+                let mut names = Vec::new();
+                for row in self
+                    .transcript
+                    .read(cx)
+                    .history_rows()
+                    .iter()
+                    .filter(|r| r.role == "tool" && r.text.contains("hstack"))
+                {
+                    if let Ok(call) =
+                        serde_json::from_str::<monocode_core::tool::ToolCall>(&row.text)
+                    {
+                        for name in monocode_core::skills::hstack::guide_names(&call) {
+                            if !names.contains(&name) {
+                                names.push(name);
+                            }
+                        }
+                    }
+                }
+                let used = if names.is_empty() {
+                    "No guides used yet.".into()
+                } else {
+                    names.join(", ")
+                };
+                (
+                    "hstack",
+                    vec![
+                        MenuAction::new("hstack-toggle", "hstack")
+                            .toggle(true)
+                            .into(),
+                        MenuItem::Note(
+                            "hstack helps agents plan, check and test software changes.".into(),
+                        ),
+                        MenuItem::Header("Guides used in this chat".into()),
+                        MenuItem::Note(used.into()),
+                    ],
+                    288.,
+                    MenuStyle::Access,
                 )
             }
             // Composer.tsx's plus menu with native mode and attachment actions.
@@ -2977,6 +3032,10 @@ impl Conversation {
         Some(runner)
     }
     fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let hstack = !self.is_remote()
+            && cx
+                .try_global::<crate::settings::Preferences>()
+                .is_some_and(|p| p.hstack_enabled);
         let radius = COMPOSER_RADIUS;
         let command = if self.follow_ups.draft_selected {
             Some(input::Command::Draft)
@@ -3161,6 +3220,22 @@ impl Conversation {
                                             }),
                                     ),
                             )
+                            .when(hstack, |d| {
+                                d.child(
+                                    tool_pill("composer-hstack", "hstack")
+                                        .debug_selector(|| "composer-hstack".into())
+                                        .tab_index(0)
+                                        .aria_expanded(self.menu_is(ComposerMenu::Hstack))
+                                        .text_color(content(0.65))
+                                        .text_size(px(11.))
+                                        .child(self.hstack_anchor.probe())
+                                        .child(icon("ai-idea", 12.))
+                                        .child("hstack")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_menu(ComposerMenu::Hstack, window, cx)
+                                        })),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -3792,6 +3867,24 @@ mod composer_motion_tests {
         cx.run_until_parked();
         from
     }
+    #[gpui::test]
+    fn hstack_chip_opens_and_switch_hides_it(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let window = window(cx, 480.);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("composer-hstack").is_some());
+        window
+            .update(visual, |c, w, cx| {
+                c.toggle_menu(ComposerMenu::Hstack, w, cx);
+                assert!(c.menu_is(ComposerMenu::Hstack));
+                c.menu_choice("hstack-toggle", cx);
+                assert!(!cx.global::<crate::settings::Preferences>().hstack_enabled);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-hstack").is_none());
+    }
+
     #[gpui::test]
     fn composer_placeholder_stays_still_at_fractional_scale(cx: &mut TestAppContext) {
         let window = window(cx, 1000.);

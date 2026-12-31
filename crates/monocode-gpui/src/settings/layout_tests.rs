@@ -91,6 +91,12 @@ fn skills_document_has_its_own_full_height_pane_and_compact_actions(cx: &mut Tes
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
+    let toggle = visual.debug_bounds("settings-toggle-hstack").unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| assert!(!view.prefs.hstack_enabled))
+        .unwrap();
     let left = visual.debug_bounds("skills-list-scroll").unwrap();
     let right = visual.debug_bounds("skill-preview-pane").unwrap();
     let body = visual.debug_bounds("skill-document").unwrap();

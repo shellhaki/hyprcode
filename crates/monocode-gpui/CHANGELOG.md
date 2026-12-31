@@ -5,6 +5,8 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 
 ## [Unreleased]
 
+- hstack is on by default for every agent. See which guides it reads in chat and turn it off in Settings → Skills.
+
 ## [0.1.0] - 2026-12-31
 
 The first version of HyprCode.

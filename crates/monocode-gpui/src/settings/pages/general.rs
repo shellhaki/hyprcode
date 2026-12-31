@@ -255,7 +255,13 @@ impl SettingsView {
                 None,
                 false,
                 "Credits",
-                Some(monocode_core::links::CREDIT.into()),
+                Some(
+                    format!(
+                        "{} hstack © 2026 haki, MIT License.",
+                        monocode_core::links::CREDIT
+                    )
+                    .into(),
+                ),
                 vec![
                     secondary_button("credits", "MonoCode on GitHub", false, false)
                         .child("MonoCode on GitHub")

@@ -104,6 +104,12 @@ pub struct Settings {
     #[serde(skip)]
     pub turn_model: Option<TurnInfo>,
     #[serde(skip)]
+    pub hstack_enabled: bool,
+    #[serde(skip)]
+    pub hstack_dir: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub hstack_hint: Option<String>,
+    #[serde(skip)]
     pub disable_claude_hooks: bool,
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,

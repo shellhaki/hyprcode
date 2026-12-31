@@ -90,6 +90,7 @@ pub(crate) struct Preferences {
     /// Experimental: report Monocode instead of `sdk-cli` as Claude's entrypoint.
     pub claude_entrypoint: bool,
     pub binary_paths: HashMap<String, String>,
+    pub hstack_enabled: bool,
     pub disabled_skill_paths: Vec<String>,
     pub skill_source_paths: Vec<String>,
     pub default_provider: Option<String>,
@@ -176,6 +177,7 @@ impl Default for Preferences {
             claude_hooks: true,
             claude_entrypoint: false,
             binary_paths: HashMap::new(),
+            hstack_enabled: true,
             disabled_skill_paths: Vec::new(),
             skill_source_paths: Vec::new(),
             default_provider: None,
@@ -390,6 +392,19 @@ mod decoration_tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn hstack_defaults_on_and_remembers_off() {
+        assert!(Preferences::default().hstack_enabled);
+        let mut old: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(old.hstack_enabled);
+        old.hstack_enabled = false;
+        assert!(
+            !serde_json::from_value::<Preferences>(serde_json::to_value(old).unwrap())
+                .unwrap()
+                .hstack_enabled
+        );
     }
 
     #[test]

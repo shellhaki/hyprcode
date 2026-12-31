@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct Phases {
     groups: Vec<Group>,
     messages: HashMap<usize, usize>,
+    guides: HashMap<usize, Vec<String>>,
     pub hidden: HashSet<usize>,
     /// Delegated runs stay outside the work fold until their turn settles.
     /// Failed or cancelled runs retain that row so their report stays visible.
@@ -21,7 +22,17 @@ pub(crate) struct Group {
     pub steps: usize,
     pub calls: Vec<ToolCall>,
 }
+pub(super) fn guide_label(names: &[String]) -> String {
+    if names.len() == 1 {
+        format!("Guide: {}", names[0])
+    } else {
+        format!("{} guides: {}", names.len(), names.join(", "))
+    }
+}
 impl Phases {
+    pub fn guide_label(&self, at: usize) -> Option<String> {
+        self.guides.get(&at).map(|names| guide_label(names))
+    }
     pub fn at(&self, message: usize) -> Option<&Group> {
         self.messages.get(&message).map(|&i| &self.groups[i])
     }
@@ -55,12 +66,16 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool, steps_on_shelf
         }
     };
     // Only rebuild the changed suffix; older tool payloads stay virtualized.
+    let mut guide_run = None;
     let mut at = from;
     while at < rows.len() {
         let end = (at + 1..rows.len())
             .find(|&i| rows[i].first)
             .unwrap_or(rows.len());
         let role = rows[at].role.as_str();
+        if role != "tool" {
+            guide_run = None;
+        }
         let readable = rows[at..end].iter().any(|r| !r.text.trim().is_empty());
         if matches!(role, "reasoning" | "assistant") && !readable {
             result.hidden.insert(at);
@@ -69,6 +84,19 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool, steps_on_shelf
         } else if role == "tool"
             && let Ok(mut call) = serde_json::from_str::<ToolCall>(&rows[at].text)
         {
+            let names = monocode_core::skills::hstack::guide_names(&call);
+            if !names.is_empty() {
+                flush(at, &mut members, &mut calls, &mut result);
+                let first = *guide_run.get_or_insert(at);
+                result.guides.entry(first).or_default().extend(names);
+                if first != at {
+                    result.hidden.insert(at);
+                }
+                leading = false;
+                at = end;
+                continue;
+            }
+            guide_run = None;
             let standalone = match call.panel() {
                 Some(Panel::Agent(_))
                     if live_turn.is_some_and(|turn| at >= turn)
@@ -147,6 +175,29 @@ mod tests {
             "tool",
             &serde_json::to_string(&ToolCall::new("read", "Read")).unwrap(),
         )
+    }
+    #[test]
+    fn hstack_folds_only_consecutive_guide_calls() {
+        let guide = |name: &str| {
+            let mut call = ToolCall::new(name, "Read");
+            call.input = serde_json::json!({"file_path":format!("/skills/hstack-{name}/SKILL.md")})
+                .to_string();
+            row("tool", &serde_json::to_string(&call).unwrap())
+        };
+        let phases = build(&[
+            guide("security"),
+            guide("testing"),
+            guide("a11y"),
+            tool(),
+            guide("security"),
+        ]);
+        assert_eq!(
+            phases.guide_label(0).as_deref(),
+            Some("3 guides: security, tests, accessibility")
+        );
+        assert!(phases.hidden.contains(&1) && phases.hidden.contains(&2));
+        assert!(phases.at(3).is_some());
+        assert_eq!(phases.guide_label(4).as_deref(), Some("Guide: security"));
     }
     #[test]
     fn empty_thoughts_are_invisible_and_do_not_split_calls() {

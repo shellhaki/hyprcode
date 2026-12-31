@@ -21,6 +21,18 @@ conversations. See [Mermaid diagrams](mermaid.md) for examples and limitations.
 For interactive visuals, use `/visualize` in an idle local desktop conversation
 or ask a Cot directly. See [session visuals](visuals.md).
 
+## Settings → Skills
+
+**hstack** is on by default. Open the hstack chip beside the message box to
+see the guides an agent has read in this chat. Turn it off there or in Skills.
+The switch controls what HyprCode sends from the next message. An agent can
+still remember earlier instructions or use skills you installed yourself.
+
+The native build needs `vendor/hstack/skills` and `vendor/hstack/LICENSE`.
+It includes the text files and scripts from v0.3.0 and omits the sample
+`hstack-motion/kit/public/logo.png`. The first local chat uses an existing
+installation for its agent or unpacks the guides in HyprCode’s data folder.
+
 ## Cots
 
 A Cot's **Overview** tab brings together its current activity, a contribution
