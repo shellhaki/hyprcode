@@ -101,11 +101,20 @@ fn claude_is_started_with_its_task_tools() {
             model: None,
             settings: Settings {
                 access,
+                hstack_dir: (access == AccessMode::Supervised)
+                    .then(|| dir.path().join("my guides")),
                 ..Default::default()
             },
         };
         let _ = run_with_controls(request, Arc::new(AtomicBool::new(false)), None, |_| Ok(()));
         let arguments = std::fs::read_to_string(dir.path().join("arguments")).unwrap();
+        let mut args = arguments.lines();
+        if access == AccessMode::Supervised {
+            assert!(args.any(|arg| arg == "--add-dir"));
+            assert_eq!(args.next(), dir.path().join("my guides").to_str());
+        } else {
+            assert!(!args.any(|arg| arg == "--add-dir"));
+        }
         let mut arguments = arguments.lines().skip_while(|line| *line != flag);
         assert!(arguments.nth(1).unwrap().contains(tasks::CLAUDE_TASK_TOOLS));
     }

@@ -116,37 +116,13 @@ pub fn list_skills(
     Ok(skills)
 }
 
-pub(crate) fn list_skills_from(
+pub mod hstack;
+
+fn skill_roots(
     project: &Path,
     home: Option<&Path>,
-    disabled_paths: Option<&[String]>,
-) -> Vec<DiscoveredSkill> {
-    let disabled_filter = DisabledFilter::new(disabled_paths);
-    let mut by_name: HashMap<String, DiscoveredSkill> = HashMap::new();
-    let mut seen_roots: HashSet<PathBuf> = HashSet::new();
-
-    let mut add_root = |root: PathBuf, scope: &str, source: &str| {
-        if by_name.len() >= MAX_SKILLS {
-            return;
-        }
-        let key = std::fs::canonicalize(&root).unwrap_or(root.clone());
-        if !seen_roots.insert(key) {
-            return;
-        }
-        for skill in scan_root(&root, scope, source) {
-            if disabled_filter
-                .as_ref()
-                .is_some_and(|f| f.is_disabled(&skill.path))
-            {
-                continue;
-            }
-            if by_name.len() >= MAX_SKILLS {
-                break;
-            }
-            by_name.entry(skill.name.clone()).or_insert(skill);
-        }
-    };
-
+    mut add_root: impl FnMut(PathBuf, &'static str, &'static str),
+) {
     // Highest priority first so later roots cannot replace a name.
     add_root(project.join(".agents/skills"), "project", "agents");
     if let Some(home) = home {
@@ -190,6 +166,42 @@ pub(crate) fn list_skills_from(
             "devin",
         );
         add_root(project.join(".devin/skills"), "project", "devin");
+    }
+}
+
+pub(crate) fn list_skills_from(
+    project: &Path,
+    home: Option<&Path>,
+    disabled_paths: Option<&[String]>,
+) -> Vec<DiscoveredSkill> {
+    let disabled_filter = DisabledFilter::new(disabled_paths);
+    let mut by_name: HashMap<String, DiscoveredSkill> = HashMap::new();
+    let mut seen_roots: HashSet<PathBuf> = HashSet::new();
+
+    let mut add_root = |root: PathBuf, scope: &str, source: &str| {
+        if by_name.len() >= MAX_SKILLS {
+            return;
+        }
+        let key = std::fs::canonicalize(&root).unwrap_or(root.clone());
+        if !seen_roots.insert(key) {
+            return;
+        }
+        for skill in scan_root(&root, scope, source) {
+            if disabled_filter
+                .as_ref()
+                .is_some_and(|f| f.is_disabled(&skill.path))
+            {
+                continue;
+            }
+            if by_name.len() >= MAX_SKILLS {
+                break;
+            }
+            by_name.entry(skill.name.clone()).or_insert(skill);
+        }
+    };
+
+    skill_roots(project, home, &mut add_root);
+    if let Some(home) = home {
         for (root, scope, namespace) in claude_plugin_skill_roots(home, project) {
             add_namespaced_root(
                 &mut by_name,

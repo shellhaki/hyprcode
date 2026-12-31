@@ -430,7 +430,10 @@ pub(super) fn run(
         &request.settings.attachments,
     )?;
     let (client, mut server) = connect(&request, &cancel, v2)?;
-    let session = client.session(&request)?;
+    let (session, created) = client.session(&request)?;
+    if created {
+        request.introduce_hstack();
+    }
     if request.provider_id.is_some() {
         let _ = client.repair_unsupported_file_turn(&session);
     }

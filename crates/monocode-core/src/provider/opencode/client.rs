@@ -252,7 +252,7 @@ impl Client {
             ended: false,
         })
     }
-    pub fn session(&self, request: &Request) -> Result<String, String> {
+    pub fn session(&self, request: &Request) -> Result<(String, bool), String> {
         let permissions = self.permissions(request);
         if let Some(id) = &request.provider_id {
             match self.request("GET", &self.path(&format!("/session/{}", encode(id))), None) {
@@ -273,7 +273,7 @@ impl Client {
                                 if error.contains("HTTP 404")
                                     || error.contains("empty_session") =>
                             {
-                                return self.create_session(permissions);
+                                return self.create_session(permissions).map(|id| (id, true));
                             }
                             result => result?,
                         };
@@ -325,13 +325,13 @@ impl Client {
                         &self.path(&format!("/session/{}", encode(&resolved))),
                         Some(permissions),
                     );
-                    return Ok(resolved);
+                    return Ok((resolved, false));
                 }
                 Err(error) if error.contains("HTTP 404") || error.contains("empty_session") => {}
                 Err(error) => return Err(error),
             }
         }
-        self.create_session(permissions)
+        self.create_session(permissions).map(|id| (id, true))
     }
     fn create_session(&self, permissions: Value) -> Result<String, String> {
         let mut body = permissions;

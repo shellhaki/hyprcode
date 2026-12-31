@@ -219,6 +219,20 @@ impl SettingsView {
                 "Skills",
                 "Discover and manage file skills from project, personal, and harness folders.",
             ))
+            .child(self.row(
+                Some("hstack"),
+                true,
+                "hstack",
+                Some("Senior engineer habits for every agent: plan, check, test.".into()),
+                vec![self.toggle(
+                    "hstack",
+                    "hstack",
+                    self.prefs.hstack_enabled,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.hstack_enabled = on),
+                )],
+            ))
             .child(
                 div()
                     .flex()

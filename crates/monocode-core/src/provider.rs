@@ -71,6 +71,15 @@ pub struct Request {
     pub settings: Settings,
 }
 
+impl Request {
+    // A failed resume can create a new session inside the provider.
+    pub fn introduce_hstack(&mut self) {
+        if let Some(hint) = self.settings.hstack_hint.take() {
+            self.prompt.insert_str(0, &hint);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Ready,
@@ -496,6 +505,7 @@ impl Protocol {
                             return Err("The Cot's saved Codex context could not be resumed. Retry to keep its saved context.".into());
                         }
                         self.request.provider_id = None;
+                        self.request.introduce_hstack();
                         return self.frame(json!({"id":1,"result":{}}), stdin);
                     }
                     return Err(message);
@@ -1443,6 +1453,9 @@ fn run_operation(
                 "stdio",
             ]);
             let settings = &request.settings;
+            if let Some(dir) = &settings.hstack_dir {
+                command.arg("--add-dir").arg(dir);
+            }
             let mode = if settings.plan {
                 "plan"
             } else {
@@ -1897,6 +1910,22 @@ mod tests {
             settings: Default::default(),
         })
     }
+    #[test]
+    fn hstack_returns_once_when_codex_cannot_resume() {
+        let mut p = protocol(Kind::Codex);
+        p.request.provider_id = Some("missing".into());
+        p.request.settings.hstack_hint = Some("hstack is on. ".into());
+        let mut out = Vec::new();
+        p.frame(
+            json!({"id":2,"error":{"message":"thread not found"}}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(p.request.prompt, "hstack is on. Hello");
+        p.request.introduce_hstack();
+        assert_eq!(p.request.prompt, "hstack is on. Hello");
+    }
+
     #[test]
     fn codex_file_changes_retain_every_edited_path() {
         let mut protocol = protocol(Kind::Codex);
