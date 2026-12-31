@@ -59,6 +59,10 @@ impl Permissions {
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = saved;
     }
 
+    pub fn snapshot(&self) -> HashMap<String, String> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub(crate) fn check(
         &self,
         tool: &Tool,
@@ -102,7 +106,7 @@ impl Permission {
         }
     }
     /// A value this version does not know must not let a tool run by itself.
-    fn from_saved(value: &str) -> Self {
+    pub fn from_saved(value: &str) -> Self {
         match value {
             "always" => Self::Always,
             "never" => Self::Never,
@@ -115,6 +119,8 @@ pub struct Tool {
     pub name: &'static str,
     /// The name people see.
     pub title: &'static str,
+    /// One line for people in Settings.
+    pub explanation: &'static str,
     pub kind: ToolKind,
     /// The permission until the user picks one.
     pub first: Permission,
@@ -132,6 +138,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "visual_docs",
         title: "Read the chart guide",
+        explanation: "Reads instructions for making charts.",
         kind: ToolKind::Reads,
         first: Permission::Always,
         helps: Some("visual_show"),
@@ -141,6 +148,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "visual_check",
         title: "Check a chart",
+        explanation: "Checks a chart before showing it.",
         kind: ToolKind::Reads,
         first: Permission::Always,
         helps: Some("visual_show"),
@@ -154,6 +162,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "visual_show",
         title: "Show charts and diagrams",
+        explanation: "Displays charts and diagrams in your chat.",
         kind: ToolKind::Shows,
         first: Permission::Always,
         helps: None,
@@ -170,6 +179,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "send_file",
         title: "Send a file to the chat",
+        explanation: "Adds a card that opens the file. Nothing is uploaded.",
         kind: ToolKind::Shows,
         first: Permission::Always,
         helps: None,
@@ -264,6 +274,7 @@ mod tests {
         Tool {
             name: "example",
             title: "Example",
+            explanation: "Example",
             kind,
             first,
             helps: None,
@@ -282,6 +293,7 @@ mod tests {
         assert_eq!(call(), Ok(Verdict::Run));
         permissions.replace(saved("visual_show", "never"));
         assert!(call().unwrap_err().contains("turned off"));
+        assert_eq!(permissions.snapshot(), saved("visual_show", "never"));
         permissions.replace(saved("visual_show", "ask"));
         assert_eq!(call(), Ok(Verdict::Ask));
         permissions.replace(HashMap::new());

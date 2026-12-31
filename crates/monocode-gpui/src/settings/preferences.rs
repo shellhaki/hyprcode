@@ -78,6 +78,9 @@ pub(crate) struct Preferences {
     pub composer_mascot: bool,
     /// What fills an empty session: "ink", "games" or "none".
     pub empty_session: String,
+    // Preserve future permissions verbatim, including values we cannot interpret.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub tool_permissions: HashMap<String, serde_json::Value>,
     // Providers
     pub show_remaining_usage: bool,
     pub mask_emails: bool,
@@ -165,6 +168,7 @@ impl Default for Preferences {
             diff_view: "editor".into(),
             composer_mascot: true,
             empty_session: "ink".into(),
+            tool_permissions: HashMap::new(),
             show_remaining_usage: false,
             mask_emails: true,
             idle_agents: 3,
@@ -193,6 +197,26 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub(super) fn tool_permission(
+        &self,
+        tool: &monocode_core::toolbox::Tool,
+    ) -> monocode_core::toolbox::Permission {
+        self.tool_permissions
+            .get(tool.name)
+            .map_or(tool.first, |value| {
+                monocode_core::toolbox::Permission::from_saved(value.as_str().unwrap_or("ask"))
+            })
+    }
+
+    pub(crate) fn apply_tool_permissions(&self) {
+        monocode_core::toolbox::PERMISSIONS.replace(
+            self.tool_permissions
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().unwrap_or("ask").to_owned()))
+                .collect(),
+        );
+    }
+
     /// "bottom", "panel" or "title".
     pub(crate) fn terminal_placement(&self) -> &str {
         match self.terminal_placement.as_str() {
@@ -437,5 +461,39 @@ mod glass_tests {
             preferences.glass_theme(Some("gone"), false),
             built_in("black")
         );
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::Preferences;
+    use monocode_core::toolbox::{Permission, TOOLS, find};
+    use serde_json::json;
+
+    #[test]
+    fn old_and_future_choices_survive_other_edits() {
+        let old = Preferences {
+            sounds: false,
+            default_access: Some("read-only".into()),
+            ..Default::default()
+        };
+        let mut saved = serde_json::to_value(&old).unwrap();
+        assert!(saved.get("tool_permissions").is_none());
+        let prefs: Preferences = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(prefs, old);
+        for tool in TOOLS {
+            assert_eq!(prefs.tool_permission(tool), tool.first);
+        }
+        saved["tool_permissions"] = json!({"visual_show":"later", "future_tool":"never"});
+        let mut prefs: Preferences = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(
+            prefs.tool_permission(find("visual_show").unwrap()),
+            Permission::Ask
+        );
+        prefs
+            .tool_permissions
+            .insert("send_file".into(), "ask".into());
+        saved["tool_permissions"]["send_file"] = json!("ask");
+        assert_eq!(serde_json::to_value(prefs).unwrap(), saved);
     }
 }

@@ -348,6 +348,7 @@ impl Shell {
         .detach();
     }
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
+        self.workspace.preferences.apply_tool_permissions();
         self.refresh_notification_permission();
         self.configure_quick_composer(cx);
         // Switching search styles closes an open search of the other style.
@@ -722,6 +723,7 @@ mod tests {
             "settings-nav-keybindings",
             "settings-nav-chat",
             "settings-nav-providers",
+            "settings-nav-tools",
             "settings-nav-mcp",
             "settings-nav-skills",
             "settings-nav-monos",
@@ -803,6 +805,57 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| assert_eq!(shell.sidebar_fraction, 1.))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn tool_permissions_apply_live_and_on_restart(cx: &mut TestAppContext) {
+        use monocode_core::toolbox::PERMISSIONS;
+        struct Restore(HashMap<String, String>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PERMISSIONS.replace(std::mem::take(&mut self.0));
+            }
+        }
+        let _restore = Restore(PERMISSIONS.snapshot());
+        cx.update(super::super::bind_keys);
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::Tools, w, cx)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("settings-visual_docs-ask").is_none());
+        assert!(visual.debug_bounds("settings-visual_check-ask").is_none());
+        visual.simulate_keystrokes("tab tab enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        visual.run_until_parked();
+        assert_eq!(PERMISSIONS.snapshot()["visual_show"], "ask");
+        let never = visual.debug_bounds("settings-send_file-never").unwrap();
+        visual.simulate_click(never.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(PERMISSIONS.snapshot()["send_file"], "never");
+        let store = window
+            .update(visual, |shell, _, _| shell.store.clone())
+            .unwrap();
+        let saved = locked(&store).unwrap().ui_state().unwrap().unwrap();
+        PERMISSIONS.replace(Default::default());
+        window
+            .update(visual, |_, _, cx| {
+                let summaries = locked(&store).unwrap().sessions().unwrap();
+                let reopened = cx.new(|cx| {
+                    Shell::new(store, summaries, "/work/monocode".into(), Some(saved), cx)
+                });
+                assert_eq!(
+                    reopened.read(cx).workspace.preferences.tool_permissions["send_file"],
+                    "never"
+                );
+                assert_eq!(PERMISSIONS.snapshot()["send_file"], "never");
+            })
             .unwrap();
     }
 

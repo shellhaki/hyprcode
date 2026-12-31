@@ -430,7 +430,15 @@ impl SettingsView {
                     .id(SharedString::from(format!("segmented-{id}-{option}")))
                     .debug_selector(move || format!("settings-{id}-{option}"))
                     .role(Role::RadioButton)
-                    .aria_label(text.to_owned())
+                    .aria_label(format!("{label}: {text}"))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(|s| s.border_1().border_color(accent_color()))
+                    .aria_toggled(if selected {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
                     .aria_selected(selected)
                     .min_w_0()
                     .flex()

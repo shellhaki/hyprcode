@@ -12,6 +12,7 @@ pub(crate) enum Section {
     Keybindings,
     Chat,
     Providers,
+    Tools,
     Mcp,
     Skills,
     Monos,
@@ -35,6 +36,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         &[
             Section::Chat,
             Section::Providers,
+            Section::Tools,
             Section::Mcp,
             Section::Skills,
             Section::Monos,
@@ -47,13 +49,14 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 12] = [
+    pub(crate) const ALL: [Section; 13] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
         Section::Providers,
+        Section::Tools,
         Section::Mcp,
         Section::Skills,
         Section::Monos,
@@ -69,6 +72,7 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
             Section::Providers => "providers",
+            Section::Tools => "tools",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
             Section::Monos => "monos",
@@ -85,6 +89,7 @@ impl Section {
             Section::Keybindings => "Keybindings",
             Section::Chat => "Chat",
             Section::Providers => "Providers",
+            Section::Tools => "Tools",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Monos => "Cots",
@@ -110,6 +115,9 @@ impl Section {
             }
             Section::Providers => {
                 "Provider accounts, agent CLIs HyprCode can drive, and the model new sessions start with."
+            }
+            Section::Tools => {
+                "Choose when agents may use HyprCode's own tools. An agent with Full access also has a shell, and this page does not control it."
             }
             Section::Mcp => "Find MCP servers across providers and manage their connections.",
             Section::Skills => {
@@ -137,6 +145,7 @@ impl Section {
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
             }
+            Section::Tools => "toolbox permissions always ask never",
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
@@ -158,6 +167,7 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
             Section::Providers => "bot",
+            Section::Tools => "hammer",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
@@ -541,7 +551,11 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
         return Vec::new();
     }
     let mut scored: Vec<(f32, SearchResult)> = Vec::new();
-    for &(id, section, label, keywords) in INDEX {
+    let tools = monocode_core::toolbox::TOOLS
+        .iter()
+        .filter(|tool| tool.helps.is_none())
+        .map(|tool| (tool.name, Section::Tools, tool.title, tool.explanation));
+    for (id, section, label, keywords) in INDEX.iter().copied().chain(tools) {
         if id == "wayland-window-decorations" && compositor != "Wayland" {
             continue;
         }
@@ -579,6 +593,17 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tools_and_each_permission_are_searchable() {
+        assert_eq!(search("tools", "")[0].section, Section::Tools);
+        for tool in monocode_core::toolbox::TOOLS {
+            let found = search(tool.title, "")
+                .iter()
+                .any(|r| r.section == Section::Tools && r.setting == Some(tool.name));
+            assert_eq!(found, tool.helps.is_none(), "{}", tool.name);
+        }
+    }
+
     #[test]
     fn wayland_decorations_are_searchable_only_on_wayland() {
         for query in ["Wayland", "window decorations", "compositor", "title bar"] {

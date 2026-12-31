@@ -11,6 +11,7 @@ mod mobile;
 mod monos;
 mod providers;
 mod skills;
+mod tools;
 mod worktrees;
 
 pub(super) use appearance::ThemeColor;
@@ -37,6 +38,7 @@ impl SettingsView {
             Section::Keybindings => self.keybindings_page(cx),
             Section::Chat => self.chat_page(cx),
             Section::Providers => self.providers_page(cx),
+            Section::Tools => self.tools_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),
             Section::Monos => self.monos_page(cx),
