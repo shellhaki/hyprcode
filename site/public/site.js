@@ -46,15 +46,10 @@ for (let copy = 0; copy < 3; copy++) {
   track.append(extra);
 }
 
-// The light and the hares' eyes follow the pointer, or a finger.
-const backdrop = document.querySelector(".backdrop");
+// The hares' eyes follow the pointer, or a finger.
 const hares = document.querySelectorAll(".hare");
 
 function follow(event) {
-  backdrop.classList.add("follow");
-  backdrop.style.setProperty("--x", `${(event.clientX / innerWidth) * 100}%`);
-  backdrop.style.setProperty("--y", `${(event.clientY / innerHeight) * 100}%`);
-
   for (const hare of hares) {
     const box = hare.getBoundingClientRect();
     const x = event.clientX - (box.left + box.width / 2);
@@ -72,26 +67,123 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   addEventListener("pointerdown", follow, { passive: true });
 }
 
-// Copies the install command. If the browser refuses, it selects the text instead.
-const command = document.getElementById("command");
-const copy = document.getElementById("copy");
 const result = document.getElementById("result");
-const WHERE = result.textContent;
-let back;
 
-copy.hidden = false;
-copy.addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(command.textContent);
-    copy.textContent = "Copied";
-    result.textContent = "Copied. Paste it in a terminal and press Enter.";
-  } catch {
-    getSelection().selectAllChildren(command);
-    result.textContent = "Press Command+C or Ctrl+C to copy it.";
+// Shows the way to install that fits this computer. Phones get a hint, because
+// HyprCode runs on a computer.
+const system = navigator.userAgentData?.platform || navigator.userAgent;
+let platform = "mac";
+const other = document.getElementById("other");
+if (/android|iphone|ipad/i.test(navigator.userAgent) || (/mac/i.test(system) && navigator.maxTouchPoints > 1)) {
+  result.textContent = "Paste it in a terminal on your Mac. HyprCode runs on a computer.";
+} else if (/win/i.test(system)) {
+  platform = "windows";
+  document.getElementById("field").hidden = true;
+  document.getElementById("download").hidden = false;
+  result.textContent = "Unpack it, then open HyprCode.exe. For 64-bit Windows.";
+  other.textContent = "Mac and Linux";
+} else if (/linux|x11/i.test(system)) {
+  platform = "linux";
+  result.textContent = "Linux beta. Paste it in a terminal on 64-bit Linux.";
+  other.textContent = "Mac and Windows";
+}
+
+// Keep the stacked instructions and their headings until the tabs are ready.
+const systems = document.querySelector(".systems");
+const tabs = [...systems.querySelectorAll('[role="tab"]')];
+
+function selectPlatform(id) {
+  for (const tab of tabs) {
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    const selected = panel.id === id;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
   }
-  clearTimeout(back);
-  back = setTimeout(() => {
-    copy.textContent = "Copy";
-    result.textContent = WHERE;
-  }, 5000);
+}
+
+tabs.forEach((tab, index) => {
+  const id = tab.getAttribute("aria-controls");
+  const panel = document.getElementById(id);
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", tab.id);
+  tab.addEventListener("click", () => selectPlatform(id));
+  tab.addEventListener("keydown", (event) => {
+    let next;
+    switch (event.key) {
+      case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+      case "ArrowRight": next = (index + 1) % tabs.length; break;
+      case "Home": next = 0; break;
+      case "End": next = tabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
 });
+selectPlatform(platform);
+systems.hidden = false;
+
+// Only the code is copied, including when clipboard access is blocked.
+const control = document.getElementById("copy-control");
+for (const field of document.querySelectorAll(".field")) {
+  field.append(control.content.cloneNode(true));
+  const command = field.querySelector("code");
+  const button = field.querySelector("button");
+  const status = field.querySelector('[role="status"]');
+  let reset;
+  button.addEventListener("click", async () => {
+    clearTimeout(reset);
+    button.classList.remove("copied");
+    status.textContent = "";
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      button.classList.add("copied");
+      status.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(command);
+      status.textContent = "Command selected. Press Command+C or Ctrl+C to copy it.";
+    }
+    reset = setTimeout(() => {
+      button.classList.remove("copied");
+      status.textContent = "";
+    }, 2000);
+  });
+}
+
+// The star count, from GitHub. Without an answer only the GitHub mark shows.
+fetch("https://api.github.com/repos/shellhaki/hyprcode")
+  .then((answer) => (answer.ok ? answer.json() : null))
+  .then((repo) => {
+    if (!Number.isInteger(repo?.stargazers_count)) return;
+    const count = repo.stargazers_count;
+    const stars = document.getElementById("stars");
+    stars.lastElementChild.textContent = count < 1000 ? count : `${(count / 1000).toFixed(1)}k`;
+    stars.hidden = false;
+    document.getElementById("github").setAttribute("aria-label", `HyprCode on GitHub, ${count} ${count === 1 ? "star" : "stars"}`);
+  })
+  .catch(() => {});
+
+// The features tick off as you scroll, like an agent's own steps. The next one spins.
+const steps = document.querySelector(".steps");
+const rows = [...steps.querySelectorAll("li")];
+
+function tick() {
+  const line = innerHeight * 0.62;
+  const atEnd = innerHeight + scrollY >= document.body.scrollHeight - 4;
+  let now = false;
+  for (const row of rows) {
+    const done = atEnd || row.getBoundingClientRect().top < line;
+    row.classList.toggle("done", done);
+    row.classList.toggle("now", !done && !now);
+    now ||= !done;
+  }
+}
+
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  steps.classList.add("live");
+  addEventListener("scroll", tick, { passive: true });
+  addEventListener("resize", tick);
+  tick();
+}

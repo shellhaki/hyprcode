@@ -41,8 +41,13 @@ On 2026-12-29 the owner rejected the blue page and asked for the look of
 [usemono.dev](https://www.usemono.dev/), MonoCode's site. The blue themes above are for
 the app only; there, Black is the default since the same day. We follow that site's style, not its files: our logo, words, code and drawing are our own.
 
-One screen: the wordmark, one line, the email box, and a moving row of
-agent logos. No other sections, no footer and no Pause button; the owner removed them.
+The first screen: the wordmark, one line, and the way to install that fits the visitor's system (the command with a Copy
+button on Mac and Linux, a download button on Windows, marked beta). The background is one solid colour. Top right: the
+GitHub mark with the star count, then the light and dark button.
+
+Below it: one large picture, later the owner's video; the features as one list of steps, drawn like the steps in the
+app, which tick off as you scroll; and Install, with one panel for the selected system. Real
+pictures of the app only, no cards, no Pause button.
 
 Each screen size has its own picture:
 
@@ -53,8 +58,6 @@ Each screen size has its own picture:
 
 The hares' eyes look around, and follow a pointer or finger.
 
-Joining the list: the button slides to the middle, shrinks to a circle and draws a tick, one ring spreads out, and the hares look at it. With less motion, the finished tick just appears. The form does not come back until the page is reloaded.
-
 | Use | Dark | Light |
 | --- | --- | --- |
 | Page | `#000000` | `#ffffff` |
@@ -64,10 +67,30 @@ Joining the list: the button slides to the middle, shrinks to a circle and draws
 | Error | `#ff9aa2` | `#b3202c` |
 
 - The page follows the system's light or dark setting. A button switches it, and the choice is saved.
-- No accent colour. Buttons and the email box are fully rounded.
+- No accent colour. Install controls have softly rounded corners.
 - Type is the system font. The wordmark is weight 700, 54 to 92 px; other text is 400 and 500. No font files.
 - Agent logos are in `site/public/logos/`, copied from the app, cropped, and shown in one colour. Each has its name as alt text. They belong to their owners and only show what HyprCode works with.
 - The logo row pauses under the pointer. Nothing moves when the system asks for less motion.
+
+### Install
+
+The first screen and Install use the same dark terminal in both themes. Keep
+`curl -fsSL https://hyprcode.apienvi.workers.dev/install | sh` on one line.
+On narrow screens the command scrolls behind a soft fade. The unselectable
+`$` prompt and Copy button stay in place. Copy takes only the command,
+announces “Copied” and shows a tick for two seconds. The short URL uses
+the 302 redirect in `site/public/_redirects`.
+
+Centre the three system tabs under “Install it.” Start on the detected system.
+Left and right arrows switch tabs. Home and End jump to the first and last.
+Without JavaScript, stack the instructions with system headings and leave
+the commands selectable. Linux also offers a secondary archive download.
+Windows uses a download button in both places, with three numbered steps
+and a signing warning in Install.
+
+Put compatibility details below each action. Mark Linux and Windows as Beta
+and explain it once beside the release notes. Keep touch targets at least
+44 px high and keyboard focus visible in both themes.
 
 ## Page copy
 
