@@ -907,6 +907,15 @@ fn run_turn_using(
                 }
                 let mut answers = Vec::new();
                 for call in calls {
+                    #[cfg(target_os = "macos")]
+                    if call.tool.name == monocode_core::browser::TOOL {
+                        crate::right_panel::browser::send(crate::right_panel::browser::Request {
+                            session: summary.id,
+                            input: call.input,
+                            reply: call.reply,
+                        });
+                        continue;
+                    }
                     let answer = tools::run(&call, &mut transcript, &cwd).map(|(at, answer)| {
                         start = start.min(at);
                         pending.changed(at);

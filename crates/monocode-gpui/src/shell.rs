@@ -662,6 +662,8 @@ pub(crate) struct Shell {
     /// The narrowest right panel whose header holds the corner's tools
     /// beside client-drawn window controls.
     right_panel_min: f32,
+    /// Extra width while the agent's page shows there, else 0.
+    browser_room: f32,
     #[cfg(target_os = "linux")]
     client_decorations: bool,
     tabs_frame: Entity<Chrome>,
@@ -1065,6 +1067,7 @@ impl Shell {
             fullscreen: false,
             window_controls: 0.,
             right_panel_min: crate::right_panel::WIDTH_MIN,
+            browser_room: 0.,
             #[cfg(target_os = "linux")]
             client_decorations: false,
             tabs_frame,
@@ -4038,7 +4041,8 @@ impl Shell {
                 (self.workspace.sidebar_width, 200., max, 1.)
             }
             ResizeTarget::RightPanel => {
-                let (min, max) = (self.right_panel_min, crate::right_panel::WIDTH_MAX);
+                let min = self.right_panel_min.max(self.browser_room);
+                let max = crate::right_panel::WIDTH_MAX;
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
@@ -4938,11 +4942,12 @@ impl Shell {
                 }
             } else if self.terminal_in_panel(cx)
                 && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
+                && !self.browser_shown(cx)
             {
                 self.panel_terminal(window, cx)
             } else {
                 #[cfg(target_os = "macos")]
-                if panel.read(cx).browser_open() {
+                if panel.read(cx).browser_open(cx) {
                     panel.into_any_element()
                 } else {
                     panel
@@ -5080,7 +5085,59 @@ impl Shell {
     /// controls need room beside the corner's tools. The stored width stays
     /// as the user set it, so closing a Mono gives it back.
     pub(super) fn right_panel_width(&self) -> f32 {
-        self.workspace.right_panel_width.max(self.right_panel_min)
+        self.workspace
+            .right_panel_width
+            .max(self.right_panel_min)
+            .max(self.browser_room)
+    }
+    /// The agent's page needs more room than a file list, but not the chat's.
+    fn fit_browser(&mut self, cx: &App) {
+        self.browser_room = if self.browser_shown(cx) {
+            (self.viewport_width * 0.45).min(560.)
+        } else {
+            0.
+        };
+    }
+    fn browser_shown(&self, cx: &App) -> bool {
+        #[cfg(target_os = "macos")]
+        return self
+            .right_panel
+            .as_ref()
+            .is_some_and(|p| p.read(cx).browser_open(cx));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = cx;
+            false
+        }
+    }
+    /// Carries out what agents ask of the browser beside their chat.
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn start_browser(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let calls = crate::right_panel::browser::listen();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(call) = calls.recv().await {
+                let handled = this.update_in(cx, |this, window, cx| {
+                    let on_screen = this.workspace.active == Some(call.session);
+                    let opens = call.input["action"] == "open";
+                    this.ensure_right_panel(window, cx);
+                    if let Some(panel) = this.right_panel.clone() {
+                        panel.update(cx, |panel, cx| {
+                            panel.sync_browser(this.workspace.active, false, cx);
+                            panel.browse(call, window, cx);
+                        });
+                    }
+                    if opens && on_screen {
+                        this.fit_browser(cx);
+                        this.set_right_panel_open(true, window, cx);
+                    }
+                    cx.notify();
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
     fn titlebar_controls_space(&self, bar: AnyElement, window: &Window) -> AnyElement {
         let room = client_controls_width(window) - corner_controls_width(window);
@@ -8856,6 +8913,9 @@ impl Render for Shell {
                     cx.notify();
                 }));
             self.start_native_notifications(cx);
+            // Tests run many windows, and only one of them can take the calls.
+            #[cfg(all(target_os = "macos", not(test)))]
+            self.start_browser(window, cx);
             self.check_github_star(false, cx);
             let shell = cx.entity().downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -8905,6 +8965,7 @@ impl Render for Shell {
         self.viewport_height = window.viewport_size().height.as_f32();
         self.refit_sidebar_to_room(window, cx);
         self.ensure_right_panel(window, cx);
+        self.fit_browser(cx);
         let full = self.right_panel_width();
         let right_width = match &self.right_slide {
             Some(slide) => {
@@ -8937,7 +8998,7 @@ impl Render for Shell {
             panel.update(cx, |p, cx| {
                 #[cfg(target_os = "macos")]
                 p.sync_browser(
-                    &self.workspace.project,
+                    self.workspace.active,
                     !right_shown
                         || self.mono_active(cx)
                         || self.menu.is_some()
@@ -10848,9 +10909,33 @@ mod tests {
             .unwrap();
         cx.refresh().unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let toggle = visual.debug_bounds("browser-toggle").unwrap();
-        visual.simulate_click(toggle.center(), Default::default());
+        let width = window
+            .update(visual, |shell, w, cx| {
+                let width = shell.right_panel_width();
+                let panel = shell.right_panel.clone().unwrap();
+                panel.update(cx, |panel, cx| {
+                    let (reply, _answer) = std::sync::mpsc::channel();
+                    panel.sync_browser(Some(id), false, cx);
+                    panel.browse(
+                        crate::right_panel::browser::Request {
+                            session: id,
+                            input: serde_json::json!({"action":"open","url":"http://localhost:3000"}),
+                            reply,
+                        },
+                        w,
+                        cx,
+                    );
+                });
+                cx.notify();
+                width
+            })
+            .unwrap();
         visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.right_panel_width() > width, "a page needs more room");
+            })
+            .unwrap();
         assert!(visual.debug_bounds("browser-viewport").is_some());
         window
             .update(visual, |shell, w, cx| {

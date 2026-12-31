@@ -5,7 +5,12 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 
 ## [Unreleased]
 
-- hstack is on by default for every agent. See which guides it reads in chat and turn it off in Settings → Skills.
+## [0.1.1] - 2026-12-31
+
+- A browser your agent can use, on a Mac. It opens the page it is building beside the chat, reads it, clicks, types and takes pictures. You watch, take over or close it.
+- The browser asks before it opens a new site. On sites outside your Mac it can only look and follow links.
+- The "Open Browser" link in Explorer is gone. The browser opens when an agent needs it.
+- hstack is built in: guides that teach every agent to plan, check and test. It is on by default. See which guides an agent read in the chat, and turn it off in Settings → Skills.
 
 ## [0.1.0] - 2026-12-31
 

@@ -54,7 +54,7 @@ Not every agent can do all of this. How much works depends on the agent.
 
 ## What is next
 
-- More tools that every agent can use: a full browser, pull request help, and control of Mac apps.
+- More tools that every agent can use: pull request help and control of Mac apps.
 - A skills marketplace.
 - Remote machines, and updates inside the app.
 

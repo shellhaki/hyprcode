@@ -2,7 +2,7 @@
 use monocode_core::{provider::Kind, store::Store};
 use std::path::Path;
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 pub(super) struct Discovery {
     key: String,
@@ -38,8 +38,13 @@ impl Discovery {
 
     pub(super) fn prepend(&self, prompt: String) -> String {
         format!(
-            "HyprCode tools: {cli} tool list and {cli} tool call NAME --json JSON (use - for stdin, retry with --request-id ID).\n\n{prompt}",
+            "HyprCode tools: {cli} tool list and {cli} tool call NAME --json JSON (use - for stdin, retry with --request-id ID).{browser}\n\n{prompt}",
             cli = super::shlex_quote(&self.executable),
+            browser = if cfg!(target_os = "macos") {
+                " To try a web page, call browse_page, the browser beside this chat, and no other browser."
+            } else {
+                ""
+            },
         )
     }
 

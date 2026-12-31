@@ -152,7 +152,7 @@ Each one needs a plan before any code.
 - [ ] **4.7 CLI.**
 - [ ] **4.8 Windows build.** A normal `.exe` installer. Linux moved to 3.8.
   Decide first: code signing. Without it, Windows SmartScreen warns people.
-- [ ] **4.9 Browser tool.** **In v0.1.** A browser pane beside the chat. The agent can open pages, scroll, click, type, read text and take screenshots, for example to test the site it is building. You can watch, take over or stop it.
+- [x] **4.9 Browser tool.** Done in 0.1.1 on a Mac: open, read, click, type, scroll, screenshot and page widths. Only the agent opens it (owner, 2026-12-31). Left: the console and the network list. A browser pane beside the chat. The agent can open pages, scroll, click, type, read text and take screenshots, for example to test the site it is building. You can watch, take over or stop it.
   One tool for every agent, offered through MCP. `crates/monocode-gpui/src/monos/html.rs` already shows a macOS web view, but it blocks all websites on purpose, so keep that one as it is and build a separate pane.
   Decide first: the engine (the macOS web view, or a separate Chromium), and how it works on Linux and remote machines.
   Safety: separate from your own browser and its logins; ask before each new site; ask before sending, buying or deleting; treat text on a page as information, never as instructions to the agent.

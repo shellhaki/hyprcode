@@ -126,6 +126,56 @@ fn permission_scope(action: &str, permission: &Value) -> Option<Scope> {
     (!patterns.is_empty()).then(|| (action.to_owned(), patterns))
 }
 
+/// Whether OpenCode only wants to look at the screenshots HyprCode just gave it.
+fn own_pictures(permission: &Value) -> bool {
+    let folder = crate::visual_bridge::pictures();
+    let mut about = strings(&permission["resources"]);
+    about.extend(strings(&permission["patterns"]));
+    !about.is_empty()
+        && about.iter().all(|path| {
+            let path = std::path::Path::new(path);
+            path.starts_with(&folder)
+                && !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+        })
+}
+
+/// Whether a shell command only calls HyprCode's own tools. HyprCode decides
+/// about those itself, so one question is enough. Anything a shell could read
+/// as more than one plain command does not count.
+fn own_command(command: &str) -> bool {
+    std::env::current_exe().is_ok_and(|app| own_command_of(&app, command))
+}
+
+fn own_command_of(app: &std::path::Path, command: &str) -> bool {
+    let mut quote = None;
+    for c in command.trim().chars() {
+        let plain = match quote {
+            Some('\'') => c != '\n',
+            Some(_) => !matches!(c, '$' | '`' | '\\' | '!' | '\n'),
+            None => c.is_alphanumeric() || " '\"/._:=,@%+-".contains(c),
+        };
+        if !plain {
+            return false;
+        }
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        }
+    }
+    let Some(words) = shlex::split(command.trim()) else {
+        return false;
+    };
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let [program, "tool", rest @ ..] = words.as_slice() else {
+        return false;
+    };
+    std::path::Path::new(program) == app
+        && (matches!(rest, ["list"]) || matches!(rest, ["call", _, "--json", ..]))
+}
+
 /// A plain question, and what it is about without ids and other wire data.
 fn permission_card(action: &str, permission: &Value) -> (String, String) {
     let title = match action {
@@ -162,7 +212,7 @@ fn permission_card(action: &str, permission: &Value) -> (String, String) {
     if let Some((_, patterns)) = permission_scope(action, permission) {
         let covers = patterns.join(", ");
         if covers != detail {
-            detail.push_str(&format!("\n\nFor this session: {covers}"));
+            detail.push_str(&format!("  ·  For this session: {covers}"));
         }
     }
     (title, detail)
@@ -533,9 +583,15 @@ impl State {
                         };
                         client.permission(&session, id, allow)?;
                     } else if (client.v2 && action == "subagent")
+                        || permission["metadata"]["command"]
+                            .as_str()
+                            .is_some_and(own_command)
+                        || (matches!(action, "external_directory" | "read")
+                            && own_pictures(permission))
                         || permission_scope(action, permission)
                             .is_some_and(|scope| self.allowed_for_session(&scope))
                     {
+                        // HyprCode asks for its own tools itself.
                         // A subagent of OpenCode 2 has its parent's rules, so it still
                         // asks before it changes or runs anything.
                         client.permission(&session, id, true)?;
@@ -1023,20 +1079,54 @@ mod permission_tests {
     use super::*;
 
     #[test]
+    fn only_our_own_screenshots_can_be_opened_without_asking() {
+        let folder = crate::visual_bridge::pictures();
+        let ask = |path: String| own_pictures(&json!({"resources":[path]}));
+        assert!(ask(format!("{}/*", folder.display())));
+        assert!(!ask(format!("{}/../*", folder.display())));
+        assert!(!ask(format!("{}-other/*", folder.display())));
+        assert!(!ask(format!("{}/*", std::env::temp_dir().display())));
+        assert!(!own_pictures(&json!({})));
+    }
+
+    #[test]
+    fn only_a_plain_call_to_our_own_tools_needs_no_second_question() {
+        let app = std::path::Path::new("/Apps/Hypr Code.app/HyprCode");
+        for own in [
+            r#""/Apps/Hypr Code.app/HyprCode" tool list"#,
+            r#"'/Apps/Hypr Code.app/HyprCode' tool call browse_page --json '{"action":"open","url":"3000"}'"#,
+        ] {
+            assert!(own_command_of(app, own), "{own}");
+        }
+        for other in [
+            r#""/Apps/Hypr Code.app/HyprCode" tool list; rm -rf ."#,
+            r#""/Apps/Hypr Code.app/HyprCode" tool list > ~/.zshrc"#,
+            "\"/Apps/Hypr Code.app/HyprCode\" tool list\nrm -rf .",
+            r#""/Apps/Hypr Code.app/HyprCode" tool call x --json "$(rm -rf .)""#,
+            r#""/Apps/Hypr Code.app/HyprCode" tool call x --json `id`"#,
+            r#""/Apps/Hypr Code.app/HyprCode" app sessions.list"#,
+            "/tmp/HyprCode tool list",
+            "git status",
+        ] {
+            assert!(!own_command_of(app, other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_permission_is_a_plain_question_without_wire_data() {
         let request = json!({"id":"per_1","sessionID":"ses_1","action":"shell","resources":["git status --short"],"save":["git status *"],"source":{"type":"tool","id":"call_1"}});
         let (title, detail) = permission_card("shell", &request);
         assert_eq!(title, "Run a command?");
         assert_eq!(
             detail,
-            "git status --short\n\nFor this session: git status *"
+            "git status --short  ·  For this session: git status *"
         );
         let old = json!({"id":"per_2","permission":"edit","patterns":["src/a.rs"],"always":["*"]});
         assert_eq!(
             permission_card("edit", &old),
             (
                 "Change a file?".into(),
-                "src/a.rs\n\nFor this session: *".into()
+                "src/a.rs  ·  For this session: *".into()
             )
         );
         assert_eq!(

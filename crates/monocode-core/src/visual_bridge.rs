@@ -1,6 +1,7 @@
 //! Carries tool calls from an agent to the app, and serves the chart tools. No
 //! user MCP settings are changed. An agent can call only during a live turn.
 use crate::agent::{AccessMode, Approval, Decision};
+use crate::browser;
 use crate::toolbox::{self, Tool, SERVER};
 use crate::visual::{self, VisualDocument};
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,7 @@ title for the published visual. Never expose capability environment variables.
 
 /// The system-prompt rule for when to reach for a visual. Only the trigger
 /// lives here; the SDK stays behind visual_docs.
-const USAGE: &str = "### Native visuals\n\nAnswer data with a trend, comparison or breakdown with an inline visual, and show any chart, diagram or visualizer the user asks for the same way: read `visual_docs` once, then `visual_check` and `visual_show`. Never start a server, open a browser or write an HTML file to show it. Ordinary coding answers need no visual. These tools are plumbing: never name them, or the embed line, in an answer.";
+const USAGE: &str = "### Native visuals\n\nAnswer data with a trend, comparison or breakdown with an inline visual, and show any chart, diagram or visualizer the user asks for the same way: read `visual_docs` once, then `visual_check` and `visual_show`. Never start a server, open a browser or write an HTML file to show it. Ordinary coding answers need no visual. When you build a web page and the `browse_page` tool is listed, open the page there and look before you say it works. These tools are plumbing: never name them, or the embed line, in an answer.";
 
 /// Usage guidance for a provider that received the visual MCP server. Claude
 /// Code may defer MCP tools behind ToolSearch, so it is told how to load them.
@@ -160,6 +161,9 @@ struct Pending {
     request: String,
     signature: String,
     tool: &'static Tool,
+    /// What "Allow for this session" remembers.
+    grant: String,
+    title: String,
     detail: Option<String>,
     expires: Instant,
     answer: Option<Result<(), String>>,
@@ -212,7 +216,7 @@ impl ActiveTurn {
                 let detail = card.detail.take()?;
                 Some(Approval {
                     id: card.id.clone(),
-                    title: card.tool.title.into(),
+                    title: card.title.clone(),
                     detail,
                     can_remember: true,
                 })
@@ -223,7 +227,7 @@ impl ActiveTurn {
 }
 
 struct SessionCapability {
-    remembered: HashSet<&'static str>,
+    remembered: HashSet<String>,
     token: String,
     generation: u64,
     active: Option<ActiveTurn>,
@@ -259,6 +263,39 @@ fn approval_detail(input: &Value) -> String {
     out
 }
 
+/// What one answer covers, and whether the call needs one. Every tool has one
+/// answer, except the browser: it has one for each site. A site outside this
+/// computer asks even when the tool is set to Always. Calls on the page that
+/// is already open need no answer of their own.
+fn question(call: &Call, ask: bool) -> (String, bool) {
+    if call.tool.name != browser::TOOL {
+        return (call.tool.name.into(), ask);
+    }
+    match browser::opens(&call.input) {
+        Some(site) => (
+            format!("{} {site}", browser::TOOL),
+            ask || !browser::local(&site),
+        ),
+        None => (browser::TOOL.into(), false),
+    }
+}
+
+fn card_title(call: &Call) -> String {
+    match browser::opens(&call.input) {
+        Some(site) if call.tool.name == browser::TOOL => {
+            format!("Open {site} in the browser beside this chat?")
+        }
+        _ => call.tool.title.into(),
+    }
+}
+
+fn card_detail(call: &Call, input: &Value) -> String {
+    match call.input["url"].as_str() {
+        Some(url) if call.tool.name == browser::TOOL => url.into(),
+        _ => approval_detail(input),
+    }
+}
+
 impl SessionCapability {
     fn answer(
         &mut self,
@@ -288,7 +325,7 @@ impl SessionCapability {
                 .check(card.tool, turn.access, turn.plan)
                 .map(|_| {
                     if matches!(decision, Decision::Session) {
-                        self.remembered.insert(card.tool.name);
+                        self.remembered.insert(card.grant.clone());
                     }
                 }),
             _ => return false,
@@ -338,10 +375,10 @@ impl SessionCapability {
         } else if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
             return Err(format!("This turn has reached its limit for {}", tool.name));
         }
-        let needs_answer = existing.map_or(
-            verdict == toolbox::Verdict::Ask && !self.remembered.contains(tool.name),
-            |i| active.pending[i].answer.is_none(),
-        );
+        let (grant, ask) = question(call, verdict == toolbox::Verdict::Ask);
+        let needs_answer = existing.map_or(ask && !self.remembered.contains(&grant), |i| {
+            active.pending[i].answer.is_none()
+        });
         if needs_answer {
             // One strong reference belongs to the turn, one to each waiting connection.
             if wait.slot.is_none() {
@@ -359,7 +396,9 @@ impl SessionCapability {
                     request: request_id.into(),
                     signature: signature.into(),
                     tool,
-                    detail: Some(approval_detail(&wire.input)),
+                    title: card_title(call),
+                    detail: Some(card_detail(call, &wire.input)),
+                    grant,
                     expires: now + Duration::from_secs(600),
                     answer: None,
                 });
@@ -760,7 +799,12 @@ fn serve(
         if let Ok(mut sessions) = hub.sessions.lock() {
             if let Some(capability) = sessions.get_mut(&wire.session) {
                 if let Some((_, receipt)) = capability.receipts.get_mut(&wire.request_id) {
-                    *receipt = Some(value.clone());
+                    // Pictures are large. Keep the fact that it ran, not the bytes.
+                    *receipt = Some(if value["result"].get("image").is_some() {
+                        json!({"ok":false,"error":"This picture was already sent. Take a new one without the old requestId.","requestId":wire.request_id})
+                    } else {
+                        value.clone()
+                    });
                 }
             }
         }
@@ -835,6 +879,7 @@ fn prepare(name: &str, request_id: &str, input: &Value) -> Result<(&'static Tool
         "visual_show" => {
             serde_json::to_value(visual_document(request_id, input)?).map_err(|e| e.to_string())?
         }
+        browser::TOOL => browser::prepare(input)?,
         _ if tool.helps.is_none() => input.clone(),
         _ => return Err(format!("{name} does not run in the app")),
     };
@@ -964,7 +1009,34 @@ fn current_environment() -> HashMap<String, String> {
 
 pub fn tool_client(args: &[String]) -> Result<Value, String> {
     let (name, input) = tool_args(args, std::io::stdin())?;
-    invoke(name, input, &current_environment())
+    let mut value = invoke(name, input, &current_environment())?;
+    // A terminal cannot show a picture, so the agent gets a file to look at.
+    if name == browser::TOOL {
+        if let Some(image) = take_picture(&mut value) {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(image)
+                .map_err(|_| "The picture is damaged")?;
+            let folder = pictures();
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            let path = folder.join(format!("page-{:032x}.jpg", rand::random::<u128>()));
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            value["result"]["picture"] = json!(path);
+        }
+    }
+    Ok(value)
+}
+
+/// Where screenshots go for agents that use the terminal. Nothing else is here.
+pub(crate) fn pictures() -> std::path::PathBuf {
+    std::env::temp_dir().join("hyprcode-pages")
+}
+
+fn take_picture(value: &mut Value) -> Option<String> {
+    match value["result"].as_object_mut()?.remove("image")? {
+        Value::String(image) => Some(image),
+        _ => None,
+    }
 }
 
 fn tool_args(args: &[String], stdin: impl Read) -> Result<(&str, Value), String> {
@@ -1204,8 +1276,18 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
                 Err(format!("Unknown tool: {name}"))
             };
             Ok(match result {
-                Ok(value) => {
-                    json!({"content":[{"type":"text","text":value.to_string()}],"isError":false})
+                Ok(mut value) => {
+                    let mut content = Vec::new();
+                    // Only the browser's own screenshot can be a picture. Page
+                    // text that looks like one stays text.
+                    if name == browser::TOOL {
+                        if let Some(image) = take_picture(&mut value) {
+                            content
+                                .push(json!({"type":"image","data":image,"mimeType":"image/jpeg"}));
+                        }
+                    }
+                    content.push(json!({"type":"text","text":value.to_string()}));
+                    json!({"content":content,"isError":false})
                 }
                 Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
             })
@@ -1525,6 +1607,61 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_browser_asks_once_for_each_site() {
+        let (mut session, calls) = chat();
+        session.active.as_mut().unwrap().access = AccessMode::Supervised;
+        let now = Instant::now();
+        let permissions = toolbox::Permissions::default();
+        let send = |session: &mut SessionCapability, id: &str, input: Value| {
+            let mut wire = request(id);
+            wire.tool = browser::TOOL.into();
+            let (tool, prepared) = prepare(&wire.tool, id, &input).unwrap();
+            wire.input = input;
+            let call = Call {
+                tool,
+                input: prepared,
+                reply: mpsc::channel().0,
+                generation: session.generation,
+            };
+            session.queue(&permissions, &wire, id, &call, &mut Wait::new(now), now)
+        };
+        let open = |url: &str| json!({"action":"open","url":url});
+        assert_eq!(send(&mut session, "a", open("3000")), Ok(false));
+        let card = session.active.as_mut().unwrap().updates(now).0.remove(0);
+        assert_eq!(
+            card.title,
+            "Open localhost in the browser beside this chat?"
+        );
+        assert_eq!(card.detail, "http://localhost:3000");
+        let ask = toolbox::Permissions::default();
+        assert!(session.answer(&ask, &card.id, Decision::Session, now));
+        assert_eq!(send(&mut session, "a", open("3000")), Ok(true));
+        assert!(calls.try_recv().is_ok());
+        // The same computer on another port, and steps on the open page.
+        assert_eq!(send(&mut session, "b", open("127.0.0.1:8080")), Ok(true));
+        assert_eq!(send(&mut session, "c", json!({"action":"read"})), Ok(true));
+        assert_eq!(calls.try_iter().count(), 2);
+        // Another site asks again, even when the tool is set to Always.
+        permissions.replace(HashMap::from([(browser::TOOL.into(), "always".into())]));
+        assert_eq!(send(&mut session, "d", open("example.com")), Ok(false));
+        assert_eq!(send(&mut session, "e", open("4000")), Ok(true));
+        session.active.as_mut().unwrap().access = AccessMode::ReadOnly;
+        assert!(send(&mut session, "f", json!({"action":"read"}))
+            .unwrap_err()
+            .contains("read-only"));
+    }
+
+    #[test]
+    fn only_a_screenshot_answer_becomes_a_picture() {
+        let mut text = json!({"ok":true,"result":{"text":"{\"image\":\"abc\"}"}});
+        assert_eq!(take_picture(&mut text), None);
+        let mut shot = json!({"ok":true,"result":{"image":"abc","address":"x"}});
+        assert_eq!(take_picture(&mut shot).as_deref(), Some("abc"));
+        assert_eq!(shot["result"], json!({"address":"x"}));
+    }
+
     #[test]
     fn session_grant_is_only_for_this_tool_in_this_chat() {
         let (mut first, calls) = chat();
@@ -1544,7 +1681,7 @@ mod tests {
             Ok(true)
         );
         assert_eq!(calls.try_iter().count(), 1);
-        assert_eq!(first.remembered, HashSet::from(["visual_show"]));
+        assert_eq!(first.remembered, HashSet::from(["visual_show".to_owned()]));
         let (next, next_calls) = chat();
         first.active = next.active;
         assert_eq!(
@@ -1753,7 +1890,10 @@ mod tests {
         );
         let response = mcp_response(json!({"id":2,"method":"tools/call","params":{"name":"visual_show","arguments":input()}}), &environment).unwrap();
         assert_eq!(response["result"]["isError"], true);
-        assert_eq!(crate::toolbox::definitions().len(), 4);
+        assert_eq!(
+            crate::toolbox::definitions().len(),
+            crate::toolbox::TOOLS.len()
+        );
         assert_eq!(acp_servers(&environment), json!([]));
     }
 
@@ -1769,7 +1909,7 @@ mod tests {
         let catalog = mcp_response(json!({"id":2,"method":"tools/list"}), &environment).unwrap();
         let metadata = catalog["result"].to_string();
         assert!(
-            metadata.len() < 2_500,
+            metadata.len() < 4_000,
             "Discovery must stay small: {} bytes",
             metadata.len()
         );

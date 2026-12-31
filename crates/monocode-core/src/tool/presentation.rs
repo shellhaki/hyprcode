@@ -120,6 +120,19 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             steps: Vec::new(),
         };
     }
+    if own_tool(&call.name) == Some(crate::browser::TOOL) {
+        let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
+        let (action, target) = browser_activity(&input, call.state == ToolState::Running);
+        return ToolPresentation {
+            action: action.into(),
+            target,
+            file_path: None,
+            start_line: None,
+            command: None,
+            description: None,
+            steps: Vec::new(),
+        };
+    }
     if app_tool(&call.name) {
         let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
         let (action, target) = app_activity(
@@ -261,6 +274,27 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             shown.target = target.into();
             return shown;
         }
+        if let Some((tool, input)) = shown.command.as_deref().and_then(own_cli_call) {
+            let running = call.state == ToolState::Running;
+            let (action, target) = match tool.as_deref() {
+                Some(crate::browser::TOOL) => browser_activity(&input, running),
+                Some("visual_docs") => visual_activity(VisualStep::Docs, running, String::new()),
+                Some("visual_check") => visual_activity(VisualStep::Check, running, String::new()),
+                Some("visual_show") => visual_activity(
+                    VisualStep::Show,
+                    running,
+                    input["title"].as_str().unwrap_or("a chart").into(),
+                ),
+                _ => (
+                    if running { "Checking" } else { "Checked" },
+                    "HyprCode’s tools".into(),
+                ),
+            };
+            shown.action = action.into();
+            shown.target = target;
+            shown.description = None;
+            return shown;
+        }
         if let Some(step) = shown.command.as_deref().and_then(visual_cli_step) {
             let running = call.state == ToolState::Running;
             let (action, target) = visual_activity(step, running, "a chart".into());
@@ -349,6 +383,20 @@ pub enum VisualStep {
 /// `visual_show`, `hyprcode:visual_show`, `mcp__hyprcode__visual_show` or
 /// `hyprcode.visual_show`. Saved chats have the server's old name.
 pub fn visual_tool(name: &str) -> Option<VisualStep> {
+    match own_tool(name)? {
+        "visual_docs" => Some(VisualStep::Docs),
+        "visual_check" => Some(VisualStep::Check),
+        "visual_show" => Some(VisualStep::Show),
+        _ => None,
+    }
+}
+
+/// The name of one of HyprCode's own tools, without its server.
+fn own_tool(name: &str) -> Option<&str> {
+    // OpenCode joins the two names with an underscore.
+    if let Some(tool) = name.strip_prefix("hyprcode_") {
+        return Some(tool);
+    }
     let (server, tool) = name
         .rsplit_once("__")
         .or_else(|| name.rsplit_once(':'))
@@ -357,15 +405,28 @@ pub fn visual_tool(name: &str) -> Option<VisualStep> {
     let ours = [toolbox::SERVER, toolbox::OLD_SERVER]
         .iter()
         .any(|name| server.contains(name));
-    if !server.is_empty() && !ours {
-        return None;
-    }
-    match tool {
-        "visual_docs" => Some(VisualStep::Docs),
-        "visual_check" => Some(VisualStep::Check),
-        "visual_show" => Some(VisualStep::Show),
-        _ => None,
-    }
+    // Another program can have a tool by our name, so the server must be ours.
+    (ours || (server.is_empty() && tool.starts_with("visual_"))).then_some(tool)
+}
+
+/// What a browser call does, in plain words.
+fn browser_activity(input: &Value, running: bool) -> (&'static str, String) {
+    let (doing, done, target) = match input["action"].as_str().unwrap_or_default() {
+        "open" => {
+            let url = input["url"].as_str().unwrap_or("a page");
+            ("Opening", "Opened", url.chars().take(120).collect())
+        }
+        "read" => ("Reading", "Read", "the page".into()),
+        "click" => ("Clicking", "Clicked", "on the page".into()),
+        "type" => ("Typing", "Typed", "on the page".into()),
+        "scroll" => ("Scrolling", "Scrolled", "the page".into()),
+        "screenshot" => ("Looking at", "Looked at", "the page".into()),
+        "back" => ("Going back", "Went back", String::new()),
+        "reload" => ("Reloading", "Reloaded", "the page".into()),
+        "resize" => ("Resizing", "Resized", "the page".into()),
+        _ => ("Using", "Used", "the browser".into()),
+    };
+    (if running { doing } else { done }, target)
 }
 
 /// A Mono's app tool however a provider names it: `mcp__monocode_app__app`,
@@ -402,6 +463,24 @@ fn visual_activity(step: VisualStep, running: bool, title: String) -> (&'static 
         VisualStep::Check => ("Checked", "a chart".into()),
         VisualStep::Show if running => ("Drawing", title),
         VisualStep::Show => ("Drew", title),
+    }
+}
+
+/// A call to the app's own tools from the terminal, for agents that cannot
+/// see them: the tool, unless it only lists them, and the input.
+fn own_cli_call(command: &str) -> Option<(Option<String>, Value)> {
+    let words = shlex::split(command)?;
+    let name = words.first()?.rsplit('/').next()?;
+    if !app_binary(name) || words.get(1)? != "tool" {
+        return None;
+    }
+    match words.get(2)?.as_str() {
+        "list" if words.len() == 3 => Some((None, Value::Null)),
+        "call" if words.len() == 6 && words[4] == "--json" => Some((
+            Some(words[3].clone()),
+            serde_json::from_str(&words[5]).unwrap_or(Value::Null),
+        )),
+        _ => None,
     }
 }
 
@@ -1114,6 +1193,44 @@ mod tests {
 #[cfg(test)]
 mod visual_tests {
     use super::*;
+
+    #[test]
+    fn browser_steps_read_as_plain_words() {
+        let mut call = ToolCall::new("1", "mcp__hyprcode__browse_page");
+        call.input = r#"{"action":"open","url":"3000"}"#.into();
+        let shown = call.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Opening", "3000")
+        );
+        call.input = r#"{"action":"screenshot"}"#.into();
+        call.state = ToolState::Completed;
+        assert_eq!(call.presentation().action, "Looked at");
+        assert_eq!(own_tool("hyprcode_browse_page"), Some("browse_page"));
+
+        // Agents that use the terminal for it read the same.
+        let mut call = ToolCall::new("2", "shell");
+        call.state = ToolState::Completed;
+        for (command, words) in [
+            (
+                r#"'/Apps/Hypr Code.app/HyprCode' tool call browse_page --json '{"action":"open","url":"3000"}'"#,
+                ("Opened", "3000"),
+            ),
+            (
+                r#""/Apps/HyprCode" tool list"#,
+                ("Checked", "HyprCode’s tools"),
+            ),
+        ] {
+            call.input = serde_json::json!({"command":command}).to_string();
+            let shown = call.presentation();
+            assert_eq!((shown.action.as_str(), shown.target.as_str()), words);
+        }
+        assert!(own_cli_call(r#""/Apps/HyprCode" tool list; rm a"#).is_none());
+
+        for other in ["browse_page", "mcp__playwright__browse_page"] {
+            assert_eq!(own_tool(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn visual_tools_read_as_chart_steps_under_every_provider_name() {

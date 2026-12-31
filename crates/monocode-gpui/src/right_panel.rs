@@ -2,7 +2,7 @@
 //! reorderable Explorer / Changes / History tabs in the title bar, and a
 //! trailing Terminal tab when the terminal lives in the panel.
 #[cfg(target_os = "macos")]
-mod browser;
+pub(crate) mod browser;
 
 use crate::{
     changes::Changes,
@@ -248,7 +248,10 @@ impl Render for ProjectTabs {
 
 pub(crate) struct RightPanel {
     #[cfg(target_os = "macos")]
-    browser: Option<Entity<browser::Browser>>,
+    browsers: Vec<Entity<browser::Browser>>,
+    /// The chat on screen, whose browser may show here.
+    #[cfg(target_os = "macos")]
+    browser_session: Option<i64>,
     pub tabs: Entity<ProjectTabs>,
     pub explorer: Entity<Explorer>,
     pub changes: Entity<Changes>,
@@ -299,7 +302,9 @@ impl RightPanel {
         });
         Self {
             #[cfg(target_os = "macos")]
-            browser: None,
+            browsers: Vec::new(),
+            #[cfg(target_os = "macos")]
+            browser_session: None,
             tabs,
             focus: cx.focus_handle(),
             explorer,
@@ -367,17 +372,15 @@ impl RightPanel {
             return;
         }
         #[cfg(target_os = "macos")]
-        if !shown && self.browser.take().is_some() {
-            cx.notify();
+        if !shown {
+            self.hide_browser(cx);
         }
         self.shown = shown;
         self.sync_panes(cx);
     }
     pub(crate) fn select(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
-        {
-            self.browser = None;
-        }
+        self.show_browser(false, cx);
         if self.tab != tab {
             self.reveal = Some(TabReveal::new(tab, self.tab));
         }
@@ -398,7 +401,7 @@ impl RightPanel {
             None => (self.shown, self.tab),
         };
         #[cfg(target_os = "macos")]
-        let shown = shown && self.browser.is_none();
+        let shown = shown && !self.browser_open(cx);
         self.explorer.update(cx, |e, cx| {
             e.set_enabled(shown && tab == RightTab::Files, cx)
         });
@@ -626,18 +629,17 @@ impl Render for RightPanel {
             RightTab::Terminal => div().into_any_element(),
         };
         #[cfg(target_os = "macos")]
-        let pane = if self.tab == RightTab::Files {
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(self.browser.clone().map_or(pane, |b| b.into_any_element()))
-                .child(self.browser_bar(_cx))
-                .into_any_element()
-        } else {
-            pane
-        };
+        let pane = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                self.open_browser(_cx)
+                    .map_or(pane, |b| b.into_any_element()),
+            )
+            .children(self.browser_bar(_cx))
+            .into_any_element();
         div()
             .id("right-panel")
             .track_focus(&self.focus)
