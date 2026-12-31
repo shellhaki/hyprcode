@@ -13,8 +13,26 @@
   <img src="docs/images/hyprcode.png" width="1000" alt="HyprCode with one chat open, a second chat waiting in a narrow lane beside it, and the list of chats on the left">
 </p>
 
-> [!WARNING]
-> **HyprCode is still a work in progress.** There is no release yet. Things break, change and move without notice. Do not rely on it for important work.
+> [!NOTE]
+> **This is an early version.** It is good enough to work with every day, but things will still break, change and move. Keep your work in Git.
+
+## Install
+
+**Mac with Apple Silicon, or Linux (x64):**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh | sh
+```
+
+It checks the download, uses no `sudo`, and puts HyprCode in Applications (on Linux, in `~/.local/bin`). Run it again to update. Your chats and settings stay.
+
+**Windows (x64):** download `HyprCode-Windows-x64.tar.gz` from the [latest release](https://github.com/shellhaki/hyprcode/releases/latest) and unpack it.
+
+The Mac version is the one we use and test. The Linux and Windows versions build, but nobody has tried them yet, so please [report what breaks](https://github.com/shellhaki/hyprcode/issues).
+
+You also need at least one agent, such as Claude Code or Codex, [installed and signed in](docs/providers.md).
+
+> On a Mac, use the command and not a download from the browser. HyprCode is not signed with an Apple certificate yet, and macOS blocks browser downloads without one.
 
 HyprCode drives the agents you already have, with the subscriptions you already pay for. It is built in Rust and draws its own window with [GPUI](https://www.gpui.rs), so there is no browser inside.
 
@@ -29,21 +47,22 @@ Every agent gets a lane. The one you are in is wide. The others stay beside it a
 - **Answer from anywhere.** Allow or deny a command from the strip, without leaving the chat you are in.
 - **Talk while it works.** Send a message to a working agent, or ask a side question with `/btw`.
 - **Glass themes.** Black, Clear Blue, Grey, Red, Purple, White, or any colour you pick.
+- **Tools for every agent.** An agent can draw a chart or put a file in the chat. You choose Always, Ask or Never for each tool.
 - **The rest of the desk.** Files, changes, a terminal, Git worktrees, notes, charts and scheduled tasks.
 
 Not every agent can do all of this. How much works depends on the agent.
 
 ## What is next
 
-- One set of tools that every agent can use, with a permission for each tool. Being built now.
-- A browser beside the chat, so an agent can look at the site it builds.
-- Remote machines, one install command, and updates inside the app.
+- More tools that every agent can use: a full browser, pull request help, and control of Mac apps.
+- A skills marketplace.
+- Remote machines, and updates inside the app.
 
-The full list is in the [roadmap](docs/ROADMAP.md). To hear when the first version is out, leave your email on the [website](https://hyprcode.apienvi.workers.dev).
+The full list is in the [roadmap](docs/ROADMAP.md).
 
-## Build, install and test
+## Build it yourself
 
-**macOS, Linux and Windows.** Built and tested on macOS with Apple Silicon so far. The Linux and Windows code is in place but untested, so expect problems and please [report them](https://github.com/shellhaki/hyprcode/issues).
+For macOS, Linux and Windows.
 
 ### 1. Get ready
 
@@ -107,10 +126,9 @@ cp -R crates/monocode-gpui/target/release/HyprCode.app /Applications/
 open /Applications/HyprCode.app
 ```
 
-**Linux and Windows:** there is no installer yet. Run the program from `crates/monocode-gpui/target/release/`. It is called `monocode-gpui`, or `monocode-gpui.exe` on Windows.
+**Linux and Windows:** run the program from `crates/monocode-gpui/target/release/`. It is called `monocode-gpui`, or `monocode-gpui.exe` on Windows.
 
-To update, run `git pull`, build again and copy again. There are no automatic updates yet.
-
+To update, run `git pull`, build again and copy again. 
 ### 4. Test it
 
 ```sh

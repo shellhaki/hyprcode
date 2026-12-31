@@ -26,7 +26,6 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         "App",
         &[
             Section::General,
-            Section::Connections,
             Section::Appearance,
             Section::Keybindings,
         ],
@@ -544,6 +543,11 @@ fn score(needle: &str, label: &str, keywords: &str) -> Option<f32> {
     }
 }
 
+/// Pages that exist in the code but lead nowhere yet.
+fn hidden(section: Section) -> bool {
+    section == Section::Connections && !monocode_core::links::REMOTE_MACHINES
+}
+
 /// searchSettings: individual settings first, then whole sections.
 pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
     let needle = query.trim().to_lowercase();
@@ -559,6 +563,9 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
         if id == "wayland-window-decorations" && compositor != "Wayland" {
             continue;
         }
+        if hidden(section) {
+            continue;
+        }
         if let Some(s) = score(&needle, label, keywords) {
             scored.push((
                 s,
@@ -570,7 +577,7 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
             ));
         }
     }
-    for section in Section::ALL {
+    for section in Section::ALL.into_iter().filter(|s| !hidden(*s)) {
         let keywords = format!("{} {}", section.description(), section.keywords());
         if let Some(s) = score(&needle, section.label(), &keywords) {
             scored.push((

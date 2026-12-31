@@ -40,11 +40,9 @@ replaceFirst(
   /("packages": \{\n\s*"": \{\n\s*"name": "monocode-desktop",\n\s*"version": ")[^"]+(")/,
   `$1${version}$2`,
 );
-replaceFirst(
-  join(root, "Cargo.toml"),
-  /^(version = ")[^"]+(")/m,
-  `$1${version}$2`,
-);
+for (const file of ["Cargo.toml", "crates/monocode-gpui/Cargo.toml"]) {
+  replaceFirst(join(root, file), /^(version = ")[^"]+(")/m, `$1${version}$2`);
+}
 replaceFirst(
   join(root, "src-tauri/tauri.conf.json"),
   /("version": ")[^"]+(")/,
@@ -55,5 +53,12 @@ replaceFirst(
   /(name = "monocode"\nversion = ")[^"]+(")/,
   `$1${version}$2`,
 );
+for (const name of ["monocode-core", "monocode-gpui"]) {
+  replaceFirst(
+    join(root, "crates/monocode-gpui/Cargo.lock"),
+    new RegExp(`(name = "${name}"\\nversion = ")[^"]+(")`),
+    `$1${version}$2`,
+  );
+}
 
 console.log(`version ${version}`);
