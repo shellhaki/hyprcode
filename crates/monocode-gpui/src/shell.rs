@@ -5677,9 +5677,6 @@ impl Shell {
                     MenuAction::new("open-project", "Open folder…")
                         .icon("folder-add")
                         .into(),
-                    MenuAction::new("open-remote-project", "Open folder on a machine…")
-                        .icon("globe")
-                        .into(),
                 ],
                 230.,
                 MenuStyle::Explorer,
@@ -5809,9 +5806,6 @@ impl Shell {
                         MenuAction::new("project-settings", "Project settings")
                             .icon("sliders")
                             .flyout(self.project_settings_flyout(events, window, cx))
-                            .into(),
-                        MenuAction::new("open-remote-project", "Open folder on a machine…")
-                            .icon("globe")
                             .into(),
                         MenuAction::new("settings", "Settings")
                             .icon("settings")

@@ -72,74 +72,26 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   addEventListener("pointerdown", follow, { passive: true });
 }
 
-const form = document.querySelector("form");
-const email = form.elements.email;
-const send = form.querySelector("button");
+// Copies the install command. If the browser refuses, it selects the text instead.
+const command = document.getElementById("command");
+const copy = document.getElementById("copy");
 const result = document.getElementById("result");
-const PROMISE = result.textContent;
-const WRONG_ADDRESS = "That email address doesn’t look right. Check it and try again.";
+const WHERE = result.textContent;
+let back;
 
-form.noValidate = true;
-
-function say(text, bad = false) {
-  result.textContent = text;
-  result.classList.toggle("bad", bad);
-}
-
-function rejectAddress() {
-  email.setAttribute("aria-invalid", "true");
-  say(WRONG_ADDRESS, true);
-  email.focus();
-}
-
-email.addEventListener("input", () => {
-  email.removeAttribute("aria-invalid");
-  say(PROMISE);
-});
-
-// The button slides to the middle, shrinks to a circle and draws a tick.
-function showJoined() {
-  const field = form.querySelector(".field");
-  const tick = form.querySelector(".tick");
-  const start = send.getBoundingClientRect();
-  field.classList.add("joined");
-  email.blur();
-  say("You’re on the list. We’ll email you when HyprCode is out.");
-  result.tabIndex = -1;
-  result.focus({ preventScroll: true });
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-  const end = tick.getBoundingClientRect();
-  const x = start.left + start.width / 2 - (end.left + end.width / 2);
-  const y = start.top + start.height / 2 - (end.top + end.height / 2);
-  tick.animate([
-    { width: `${start.width}px`, height: `${start.height}px`, transform: `translate(calc(-50% + ${x}px), calc(-50% + ${y}px))` },
-    { width: `${end.width}px`, height: `${end.height}px`, transform: "translate(-50%, -50%)" },
-  ], { duration: 520, easing: "cubic-bezier(.3, 1.25, .5, 1)" });
-  // The hares look at the tick.
-  follow({ clientX: end.left + end.width / 2, clientY: end.top + end.height / 2 });
-}
-
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (send.disabled) return;
-  if (!email.checkValidity()) return rejectAddress();
-  send.disabled = true;
-  say("Saving…");
+copy.hidden = false;
+copy.addEventListener("click", async () => {
   try {
-    const reply = await fetch(form.action, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ email: email.value.trim() }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (reply.status === 400) return rejectAddress();
-    if (reply.status === 429) return say("Too many tries. Wait a minute, then try again.", true);
-    if (!reply.ok) throw new Error(`Status ${reply.status}`);
-    return showJoined();
+    await navigator.clipboard.writeText(command.textContent);
+    copy.textContent = "Copied";
+    result.textContent = "Copied. Paste it in a terminal and press Enter.";
   } catch {
-    say("We couldn’t save that. Check your connection and try again.", true);
-  } finally {
-    send.disabled = false;
+    getSelection().selectAllChildren(command);
+    result.textContent = "Press Command+C or Ctrl+C to copy it.";
   }
+  clearTimeout(back);
+  back = setTimeout(() => {
+    copy.textContent = "Copy";
+    result.textContent = WHERE;
+  }, 5000);
 });

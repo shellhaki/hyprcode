@@ -19,6 +19,7 @@ It is a project for fun. We build what we want to use, not a feature race.
 | Subscriptions | We run the user's own installed CLI. We never offer Claude sign-in, or read, store or forward its credentials |
 | Site | Static page in `site/`, separate from the app |
 | v0.1 | Set by the owner on 2026-12-31. Besides Phase 3 it includes: the browser (4.9), pull request care (5.3), Office files and PDF (5.5), the skills marketplace (4.5) and control of Mac apps (5.7) |
+| 0.1.0 first | On 2026-12-31 the owner chose to release what works as 0.1.0 the same evening. Whatever is left of the v0.1 list comes in the versions after it |
 | First platform | macOS on Apple Silicon |
 
 ## How to use this file
@@ -78,7 +79,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Done when: no screen or menu says MonoCode, except credits.
 - [x] **2.5 Credits.** Keep `LICENSE` and `NOTICE`; add an About line crediting MonoCode.
   Done when: both files keep every original notice and About shows the credit.
-- [ ] **2.6 Own remote host.** Plan, approved by the owner on 2026-12-31: [`docs/plans/2.6-remote-host.md`](plans/2.6-remote-host.md). The SSH installer downloads MonoCode's host package, although the app now calls it HyprCode Host. Also change `host/`, and the `~/.monocode-host` help text.
+- [ ] **2.6 Own remote host.** Until this is done, `links::REMOTE_MACHINES` is `false` and nothing in the app leads to remote machines or phones. Plan, approved by the owner on 2026-12-31: [`docs/plans/2.6-remote-host.md`](plans/2.6-remote-host.md). The SSH installer downloads MonoCode's host package, although the app now calls it HyprCode Host. Also change `host/`, and the `~/.monocode-host` help text.
   Done when: the folder, port, service name and download address are ours. **Plan first.**
 - [x] **2.7 Glass and themes.** Needs 1.1. Values are in `site/DESIGN.md`. Plan, all 9 steps done: [`docs/plans/2.7-glass-and-themes.md`](plans/2.7-glass-and-themes.md).
   Afterwards, replace the faint app drawing behind the landing page with a real screenshot.
@@ -120,7 +121,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Done when: a Claude session and a Codex session each show one list that updates in place, the spinner stops when the turn stops or fails, and it stands still when the system asks for less motion.
 - [ ] **3.7 Questions and `/btw`, tried out.** Needs 3.1. Both exist already, so use them before changing anything.
   Done when: a question from Claude and one from Codex are answered in the card, `/btw` answers while the main agent keeps working, and anything that feels worse than Claude Code is listed here as a task.
-- [ ] **3.8 Install command.** Needs 2.2 and 2.4. One command for Mac and Linux: `curl -fsSL https://<domain>/install.sh | sh`. **Plan first.**
+- [x] **3.8 Install command.** `install.sh`, read from GitHub until HyprCode has a domain. Tested on macOS: first install, repeat install and a wrong checksum. **Not tested on Linux.** Needs 2.2 and 2.4. One command for Mac and Linux: `curl -fsSL https://<domain>/install.sh | sh`. **Plan first.**
   It finds the system and chip, downloads the right build, checks its signature or checksum, installs without `sudo` where possible, then opens the app. Running it again updates the app and keeps all chats and settings.
   It must stop with a clear message on an unsupported system, and never leave a half-installed app or replace a working one with a broken download. On a machine with no screen it installs without opening the app.
   This needs a Linux desktop build, so the Linux half of 4.8 moves here.

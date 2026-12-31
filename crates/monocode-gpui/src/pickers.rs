@@ -1168,7 +1168,7 @@ impl ProjectPicker {
         self.search.focus_handle(cx)
     }
     pub(crate) fn allow_remote(mut self) -> Self {
-        self.allow_remote = true;
+        self.allow_remote = monocode_core::links::REMOTE_MACHINES;
         self
     }
     pub(crate) fn appearance(

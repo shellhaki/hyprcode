@@ -717,9 +717,12 @@ mod tests {
         );
         assert!(visual.debug_bounds("settings-toggle-sounds").is_some());
         assert!(visual.debug_bounds("sidebar-content").is_none());
-        for (section, selector) in Section::ALL.into_iter().zip([
+        assert!(visual.debug_bounds("settings-nav-connections").is_none());
+        let shown = Section::ALL
+            .into_iter()
+            .filter(|section| *section != Section::Connections);
+        for (section, selector) in shown.zip([
             "settings-nav-general",
-            "settings-nav-connections",
             "settings-nav-appearance",
             "settings-nav-keybindings",
             "settings-nav-chat",
