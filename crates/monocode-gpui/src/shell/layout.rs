@@ -11,8 +11,8 @@ use crate::{
     workspace::TitleTab,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Entity, MouseButton, MouseDownEvent, Role, StyleRefinement,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, CursorStyle, Entity, MouseButton, MouseDownEvent, Role,
+    StyleRefinement, Window, div, prelude::*, px,
 };
 use std::collections::HashMap;
 
@@ -831,6 +831,7 @@ impl Shell {
             30.
         };
         div()
+            .relative()
             .w_full()
             .h(px(30.))
             .flex_shrink_0()
@@ -858,6 +859,39 @@ impl Shell {
                     })
                     .children(terminal)
             })
+            .children(self.footer_branch(cx))
+    }
+    /// The Git branch of the open folder, in the middle of the footer.
+    fn footer_branch(&self, cx: &App) -> Option<AnyElement> {
+        // A narrow window has no room between the usage and the terminal.
+        if self.app_view_open() || self.viewport_width < 860. {
+            return None;
+        }
+        let branch = self.git.read(cx).index.as_ref()?.branch.clone()?;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("footer-branch")
+                        .debug_selector(|| "footer-branch".into())
+                        .role(Role::Label)
+                        .aria_label(format!("Git branch {branch}"))
+                        .max_w(px(200.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(11.))
+                        .text_color(content(0.7))
+                        .child(icon("git-branch", 13.))
+                        .child(div().min_w_0().truncate().child(branch)),
+                )
+                .into_any_element(),
+        )
     }
     /// ResourcePressureNotice's chip, just before the terminal controls.
     fn pressure_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

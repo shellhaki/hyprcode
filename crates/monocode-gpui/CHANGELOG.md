@@ -17,4 +17,5 @@ The first version of HyprCode.
 - Glass themes, or any colour you pick.
 - Check results beside a pull request, with a link to each check.
 - PDFs and a browser beside the chat, on a Mac.
+- The Git branch of the open folder at the bottom of the window.
 - Command D opens and closes Changes. Splitting a pane is now Command \.

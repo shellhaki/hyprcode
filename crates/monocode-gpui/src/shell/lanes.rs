@@ -97,7 +97,6 @@ struct Starters {
 pub(super) struct Submission {
     pub(super) draft: Entity<Conversation>,
     input: Entity<input::Input>,
-    kind: Kind,
 }
 
 impl Submission {
@@ -321,7 +320,7 @@ impl Shell {
             self.explicit_choice(kind),
             false,
             None,
-            Some(Submission { input, kind, draft }),
+            Some(Submission { input, draft }),
             cx,
         );
     }
@@ -340,22 +339,11 @@ impl Shell {
         submission
             .input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
-        if let Some(s) = &mut self.lanes.starters
+        if let Some(s) = &self.lanes.starters
             && s.input == submission.input
         {
-            if let Some(slot) = s
-                .order
-                .iter_mut()
-                .find(|l| **l == Lane::Offer(submission.kind))
-            {
-                *slot = Lane::Tab(TitleTab::Session(id));
-            }
-            let next = s.offers().next();
-            if let Some(kind) = next {
-                s.select(kind, cx);
-            } else {
-                self.lanes.starters = None;
-            }
+            // From the first chat on, the project has the normal lanes.
+            self.lanes.starters = None;
         }
     }
 
@@ -1015,81 +1003,51 @@ impl Shell {
         (Look::quiet(title), String::new())
     }
 
-    fn starter_heading(&self, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
+    /// The agents on this computer, as one quiet row under the message box.
+    fn agent_chips(&self, cx: &mut Context<Self>) -> gpui::Div {
         let s = self.starters().unwrap();
-        let at = s
-            .order
-            .iter()
-            .position(|l| *l == Lane::Offer(kind))
-            .unwrap();
-        let name = kind.label();
+        let chips = s.offers().map(|kind| {
+            let name = kind.label();
+            let selected = s.selected == kind;
+            focusable(div().id(("offer", kind as usize)))
+                .debug_selector(move || format!("offer-{}", kind.id()))
+                .track_focus(&s.focus[&kind])
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_selected(selected)
+                .cursor_pointer()
+                .rounded_full()
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(content(if selected { 1. } else { 0.6 }))
+                .when(selected, |d| d.bg(content(0.1)))
+                .hover(|d| d.bg(content(0.08)).text_color(content(1.)))
+                .child(provider_icon(kind.id(), 14.))
+                .child(name)
+                .on_key_down(cx.listener(move |this, event, window, cx| {
+                    this.step_starter(kind, event, window, cx)
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_starter(kind, window, cx);
+                }))
+                .into_any_element()
+        });
+        let chips: Vec<_> = chips.collect();
         div()
+            .w_full()
+            .max_w(px(640.))
             .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .px(px(10.))
-            .gap(px(6.))
-            .text_size(px(13.))
-            .line_height(px(18.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(HEADER))
-                    .gap(px(4.))
-                    .child(
-                        focusable(div().id(kind.id()))
-                            .track_focus(&s.focus[&kind])
-                            .role(Role::Button)
-                            .aria_label(format!("Open {name} lane"))
-                            .cursor_pointer()
-                            .rounded_md()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(provider_icon(kind.id(), 16.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(name),
-                            )
-                            .on_key_down(cx.listener(move |this, event, window, cx| {
-                                this.step_starter(kind, event, window, cx)
-                            }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.choose_starter(kind, window, cx);
-                            })),
-                    )
-                    .children(tab_key(at).map(keycap))
-                    .when(s.selected != kind || self.workspace.active.is_some(), |d| {
-                        d.child(
-                            focusable(icon_button("close-offer", "Close", "x"))
-                                .aria_label(format!("Close {name} lane"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(s) = &mut this.lanes.starters
-                                        && !s.sending
-                                    {
-                                        s.order.retain(|l| *l != Lane::Offer(kind));
-                                        let next = s.offers().next();
-                                        if let Some(next) = next {
-                                            if s.selected == kind {
-                                                s.select(next, cx);
-                                            }
-                                        } else {
-                                            this.lanes.starters = None;
-                                        }
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
-            )
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .children(chips)
+            .when(s.order.contains(&Lane::Add), |d| {
+                d.child(self.add_agent(cx))
+            })
     }
 
     fn ideas(&self, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
@@ -1156,27 +1114,6 @@ impl Shell {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_settings(crate::settings::Section::Providers, window, cx)
             }))
-    }
-
-    fn starter_strip(
-        &self,
-        kind: Kind,
-        width: f32,
-        full: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let strip = strip_surface(("offer", kind as usize))
-            .debug_selector(move || format!("offer-{}", kind.id()))
-            .aria_label(kind.label())
-            .on_click(cx.listener(move |this, _, window, cx| this.choose_starter(kind, window, cx)))
-            .child(
-                self.starter_heading(kind, cx)
-                    .w(px(full - 2.))
-                    .when(!self.workspace.project.is_empty(), |d| {
-                        d.child(self.ideas(kind, cx))
-                    }),
-            );
-        strip_frame(width, strip)
     }
 
     pub(super) fn starter_body(
@@ -1264,6 +1201,7 @@ impl Shell {
                 }))
                 .child(s.draft.clone()),
         )
+        .child(self.agent_chips(cx))
         .child(self.ideas(kind, cx))
     }
 
@@ -1293,15 +1231,6 @@ impl Shell {
             });
         }
         let starters = self.starters();
-        let offers: Vec<_> = starters
-            .into_iter()
-            .flat_map(|s| {
-                s.order
-                    .iter()
-                    .filter(|l| !matches!(l, Lane::Tab(_)))
-                    .cloned()
-            })
-            .collect();
         let order = starters.map(|s| s.order.clone()).unwrap_or_default();
         let selected = starters.and_then(|s| {
             if s.checking {
@@ -1312,6 +1241,12 @@ impl Shell {
                 Some(Lane::Offer(s.selected))
             }
         });
+        // The other agents wait as chips on the first screen, not as empty lanes.
+        let offers: Vec<_> = selected
+            .iter()
+            .filter(|_| open.is_none())
+            .cloned()
+            .collect();
         let room = if offers.is_empty() {
             strips_that_fit(width - self.right_drawn)
         } else {
@@ -1334,19 +1269,6 @@ impl Shell {
         let mut row: Vec<_> = shown.iter().cloned().map(Lane::Tab).chain(offers).collect();
         if !order.is_empty() {
             row.sort_by_key(|lane| order.iter().position(|l| l == lane).unwrap_or(usize::MAX));
-        }
-        // On the first screen too, the side panel takes its room from the other
-        // lanes and not from the open one.
-        let panel = self.right_drawn > 0.;
-        if panel && !order.is_empty() {
-            let mut left = strips_that_fit(width - self.right_drawn);
-            row.retain(|lane| {
-                let keep = Some(lane) == open.as_ref() || left > 0;
-                if keep && Some(lane) != open.as_ref() {
-                    left -= 1;
-                }
-                keep
-            });
         }
         if row != self.lanes.row || open != self.lanes.open {
             let first = self.lanes.row.is_empty();
@@ -1380,7 +1302,7 @@ impl Shell {
             }
         }
         let count = row.len().saturating_sub(usize::from(open.is_some()));
-        let strip = if order.is_empty() || panel {
+        let strip = if order.is_empty() {
             strip_width(width - self.right_drawn, count)
         } else {
             (width * 0.26).min(STRIP_MAX)
@@ -1419,7 +1341,8 @@ impl Shell {
                     drawn,
                     strip_surface(("add-agent-lane", 0)).child(self.add_agent(cx)),
                 ),
-                Lane::Offer(kind) => self.starter_strip(*kind, drawn, strip, cx),
+                // Only the chosen offer is a lane, and it is the open one.
+                Lane::Offer(_) => continue,
                 Lane::Tab(real) => {
                     let at = order
                         .iter()
@@ -1757,13 +1680,8 @@ impl Shell {
 
     /// Names the open lane, now that no tab does.
     pub(super) fn lane_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(s) = self.starters()
-            && self.active_title_tab(cx).is_none()
-        {
-            return s
-                .offers()
-                .next()
-                .map(|_| self.starter_heading(s.selected, cx).into_any_element());
+        if self.starters().is_some() && self.active_title_tab(cx).is_none() {
+            return None;
         }
         let tab = self.active_title_tab(cx)?;
         let (mut look, mut provider) = self.tab_look(&tab, cx);
@@ -2166,7 +2084,7 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join(format!("hypr-first-screen-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let git = std::process::Command::new("git")
-            .args(["init", "-q"])
+            .args(["init", "-q", "-b", "trunk"])
             .current_dir(&dir)
             .status();
         assert!(git.unwrap().success());
@@ -2176,6 +2094,7 @@ pub(super) mod tests {
         visual.simulate_resize(gpui::size(px(1400.), px(800.)));
         visual.run_until_parked();
         assert!(visual.debug_bounds("starter-title").is_some());
+        assert!(visual.debug_bounds("footer-branch").is_some());
         for shown in [true, false] {
             visual.simulate_keystrokes("cmd-j");
             visual.run_until_parked();
@@ -2283,7 +2202,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn keyboard_idea_opens_the_lane_with_the_attachment(cx: &mut gpui::TestAppContext) {
+    fn keyboard_picks_an_agent_and_an_idea_keeps_the_attachment(cx: &mut gpui::TestAppContext) {
         let window = fresh(cx, "/missing/lanes", vec![Kind::Codex, Kind::Claude]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         window
@@ -2299,10 +2218,10 @@ pub(super) mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        visual.simulate_keystrokes("tab tab enter");
-        visual.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        let point = visual.debug_bounds("idea-claude-0").unwrap().center();
+        visual.simulate_click(point, Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("composer-attachments").is_some());
         window
@@ -2332,8 +2251,13 @@ pub(super) mod tests {
         let composer = visual.debug_bounds("composer-box").unwrap();
         assert!(visual.debug_bounds("starter-title").unwrap().bottom() <= composer.top());
         assert!(composer.size.width > px(150.));
-        assert!(visual.debug_bounds("offer-claude").unwrap().left() >= composer.right());
-        assert!(visual.debug_bounds("offer-omp").unwrap().right() <= px(820.));
+        for id in ["offer-codex", "offer-claude", "offer-omp"] {
+            let chip = visual.debug_bounds(id).unwrap();
+            assert!(
+                chip.top() >= composer.bottom() && chip.right() <= composer.right(),
+                "{id}"
+            );
+        }
         for id in ["composer-add", "composer-model", "composer-access"] {
             let control = visual.debug_bounds(id).unwrap();
             assert!(
@@ -2341,19 +2265,14 @@ pub(super) mod tests {
                 "{id} {control:?} {composer:?}"
             );
         }
-        for id in [
-            "idea-codex-0",
-            "idea-codex-1",
-            "idea-codex-2",
-            "idea-claude-0",
-            "idea-claude-1",
-            "idea-claude-2",
-            "idea-omp-0",
-            "idea-omp-1",
-            "idea-omp-2",
-        ] {
+        // One set of ideas, for the chosen agent.
+        for id in ["idea-codex-0", "idea-codex-1", "idea-codex-2"] {
             assert!(visual.debug_bounds(id).is_some(), "{id}");
         }
+        assert!(visual.debug_bounds("idea-claude-0").is_none());
+        let point = visual.debug_bounds("offer-claude").unwrap().center();
+        visual.simulate_click(point, Default::default());
+        visual.run_until_parked();
         let point = visual.debug_bounds("idea-claude-1").unwrap().center();
         visual.simulate_click(point, Default::default());
         visual.run_until_parked();
@@ -2491,7 +2410,7 @@ pub(super) mod tests {
             .unwrap();
         visual.run_until_parked();
         window
-            .update(visual, |shell, w, cx| {
+            .update(visual, |shell, _, _| {
                 let id = shell.workspace.active.unwrap();
                 let store = locked(&shell.store).unwrap();
                 let sessions = store.sessions().unwrap();
@@ -2508,12 +2427,7 @@ pub(super) mod tests {
                     1
                 );
                 drop(store);
-                assert_eq!(
-                    shell.starters().unwrap().offers().collect::<Vec<_>>(),
-                    vec![Kind::Codex]
-                );
-                shell.activate_tab(0, w, cx);
-                assert!(shell.starter_input(cx).unwrap().read(cx).content.is_empty());
+                assert!(shell.starters().is_none());
             })
             .unwrap();
         visual.run_until_parked();
