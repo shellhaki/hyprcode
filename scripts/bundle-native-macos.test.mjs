@@ -55,9 +55,9 @@ test("Finder launches use development data for dev bundles and installed data fo
       assert.ok(plist.includes(`<key>CFBundleIdentifier</key><string>${appId}</string>`));
       assert.ok(plist.includes("<key>CFBundleName</key><string>HyprCode</string>"));
       // macOS rejects menu bar items from a process that exec'd after launch.
-      assert.ok(plist.includes("<key>CFBundleExecutable</key><string>monocode-gpui</string>"));
+      assert.ok(plist.includes("<key>CFBundleExecutable</key><string>HyprCode</string>"));
       await assert.rejects(access(join(bundle, "MacOS/monocode-launcher")));
-      const launched = spawnSync(join(bundle, "MacOS/monocode-gpui"), ["--cwd", "a project with spaces"], {
+      const launched = spawnSync(join(bundle, "MacOS/HyprCode"), ["--cwd", "a project with spaces"], {
         encoding: "utf8",
       });
       assert.ifError(launched.error);

@@ -30,8 +30,8 @@ fi
 
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
 # Replace the inode atomically so macOS does not reuse an older signature cache.
-cp "$native_binary" "$native_bundle/Contents/MacOS/monocode-gpui.next"
-mv -f "$native_bundle/Contents/MacOS/monocode-gpui.next" "$native_bundle/Contents/MacOS/monocode-gpui"
+cp "$native_binary" "$native_bundle/Contents/MacOS/HyprCode.next"
+mv -f "$native_bundle/Contents/MacOS/HyprCode.next" "$native_bundle/Contents/MacOS/HyprCode"
 cp crates/monocode-gpui/icon/HyprCode.icns "$native_bundle/Contents/Resources/HyprCode.icns"
 rm -f "$native_bundle/Contents/Resources/monocode.icns"
 # macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers older releases.
@@ -48,13 +48,13 @@ cp crates/monocode-gpui/assets/material/LICENSE "$native_licenses/material-icons
 rm -f "$native_licenses/Geist-OFL.txt"
 # Launch the binary itself: an exec'ing launcher changes the pid version, and macOS
 # then refuses the menu bar item. The app reads MonocodeDataMode from Info.plist.
-native_executable="monocode-gpui"
+native_executable="HyprCode"
 native_short_version="${native_version%%-*}"
 native_build_version="$native_short_version"
 if [[ "$native_version" == *-preview.* ]]; then
   native_build_version="${native_version##*-preview.}"
 fi
-rm -f "$native_bundle/Contents/MacOS/monocode-launcher"
+rm -f "$native_bundle/Contents/MacOS/monocode-launcher" "$native_bundle/Contents/MacOS/monocode-gpui"
 cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -98,8 +98,7 @@ h1 { font-size: clamp(56px, 7vw, 92px); font-weight: 700; line-height: 1; letter
 .rest > * { max-width: 1160px; margin-inline: auto; }
 .rest h2 { font-size: clamp(34px, 4.4vw, 56px); font-weight: 700; line-height: 1.05; letter-spacing: -.035em; }
 .hero { position: relative; margin-block: 0; }
-.hero.lanes { margin-block: 96px 0; }
-.hero img, .hero video { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 16px; background: #07080c; }
+.hero video { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 16px; background: #07080c; }
 #hero-play { position: absolute; right: 14px; bottom: 14px; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 1px solid rgb(255 255 255 / .18); border-radius: 50%; background: rgb(12 13 16 / .82); color: #fff; opacity: 0; transition: opacity .2s; }
 .hero:hover #hero-play, #hero-play:focus-visible, .paused #hero-play { opacity: 1; }
 @media (hover: none) { #hero-play { opacity: 1; } }
@@ -187,7 +186,7 @@ h1 { font-size: clamp(56px, 7vw, 92px); font-weight: 700; line-height: 1; letter
   .big { width: min(76vw, 330px); height: auto; }
   .backdrop { display: none; }
   .rest { padding: 24px 20px 56px; }
-  .hero img, .hero video { border-radius: 12px; }
+  .hero video { border-radius: 12px; }
   .plan { grid-template-columns: 1fr; gap: 44px; margin-top: 88px; }
   .plan h2 { position: static; }
   .steps li { padding: 0 0 40px 44px; }

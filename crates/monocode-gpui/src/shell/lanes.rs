@@ -727,7 +727,7 @@ fn tab_key(at: usize) -> Option<String> {
     (at < 8).then(|| format!("{modifier}{}", at + 1))
 }
 
-fn keycap(key: String) -> gpui::Div {
+pub(super) fn keycap(key: String) -> gpui::Div {
     div()
         .flex_shrink_0()
         .px(px(5.))

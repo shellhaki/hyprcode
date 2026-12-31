@@ -4779,7 +4779,7 @@ impl Shell {
     /// With Lanes the sidebar starts closed, so its button says what it opens.
     fn chats_label_width(&self) -> f32 {
         if self.lanes_shown() && !self.workspace.classic_layout && self.sidebar_fraction == 0. {
-            44.
+            if cfg!(target_os = "macos") { 80. } else { 98. }
         } else {
             0.
         }
@@ -4823,6 +4823,7 @@ impl Shell {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
+                        .gap(px(7.))
                         .pl(px(3.))
                         .rounded_md()
                         .text_size(px(12.))
@@ -4833,7 +4834,13 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_primary_sidebar(window, cx)
                         }))
-                        .child("Chats"),
+                        .aria_label(TOGGLE_SIDEBAR_LABEL)
+                        .child("Chats")
+                        .child(lanes::keycap(if cfg!(target_os = "macos") {
+                            "⌘B".into()
+                        } else {
+                            "Ctrl+B".into()
+                        })),
                 )
             })
             // The logo floats in the drag area, so it takes no room of its own
