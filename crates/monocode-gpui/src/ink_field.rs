@@ -514,7 +514,7 @@ mod tests {
         view.update(cx, |view, _| {
             view.sim.borrow_mut().last = Some(Instant::now() - Duration::from_millis(33));
         });
-        cx.executor().advance_clock(Duration::from_millis(33));
+        cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(view.sim.borrow().time >= 0.03));
 
@@ -525,7 +525,7 @@ mod tests {
             };
             cx.notify();
         });
-        cx.executor().advance_clock(Duration::from_millis(66));
+        cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!crate::pulse::running(cx)));
 

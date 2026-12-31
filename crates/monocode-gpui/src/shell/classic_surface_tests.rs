@@ -108,10 +108,12 @@ fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext
         "the plus opens a menu before choosing a folder source"
     );
     assert!(visual.debug_bounds("menu-action-open-project").is_some());
-    assert!(
+    let remote = monocode_core::links::REMOTE_MACHINES;
+    assert_eq!(
         visual
             .debug_bounds("menu-action-open-remote-project")
-            .is_some()
+            .is_some(),
+        remote
     );
     click("menu-action-open-project", visual);
     assert!(visual.did_prompt_for_paths());
@@ -121,11 +123,13 @@ fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext
         None
     });
     visual.run_until_parked();
-    click("rail-open-project", visual);
-    click("menu-action-open-remote-project", visual);
-    assert!(visual.debug_bounds("remote-project-picker").is_some());
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
+    if remote {
+        click("rail-open-project", visual);
+        click("menu-action-open-remote-project", visual);
+        assert!(visual.debug_bounds("remote-project-picker").is_some());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+    }
     window
         .read_with(visual, |shell, _| {
             assert!(shell.menu.is_none());
