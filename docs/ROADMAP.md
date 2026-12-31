@@ -18,6 +18,7 @@ It is a project for fun. We build what we want to use, not a feature race.
 | History | The public history starts on 2026-12-30 with one commit. To take a fix from MonoCode, use `git cherry-pick`, never `git merge`: a merge brings its whole history back |
 | Subscriptions | We run the user's own installed CLI. We never offer Claude sign-in, or read, store or forward its credentials |
 | Site | Static page in `site/`, separate from the app |
+| v0.1 | Set by the owner on 2026-12-31. Besides Phase 3 it includes: the browser (4.9), pull request care (5.3), Office files and PDF (5.5), the skills marketplace (4.5) and control of Mac apps (5.7) |
 | First platform | macOS on Apple Silicon |
 
 ## How to use this file
@@ -77,7 +78,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Done when: no screen or menu says MonoCode, except credits.
 - [x] **2.5 Credits.** Keep `LICENSE` and `NOTICE`; add an About line crediting MonoCode.
   Done when: both files keep every original notice and About shows the credit.
-- [ ] **2.6 Own remote host.** Plan, waiting for approval: [`docs/plans/2.6-remote-host.md`](plans/2.6-remote-host.md). The SSH installer downloads MonoCode's host package, although the app now calls it HyprCode Host. Also change `host/`, and the `~/.monocode-host` help text.
+- [ ] **2.6 Own remote host.** Plan, approved by the owner on 2026-12-31: [`docs/plans/2.6-remote-host.md`](plans/2.6-remote-host.md). The SSH installer downloads MonoCode's host package, although the app now calls it HyprCode Host. Also change `host/`, and the `~/.monocode-host` help text.
   Done when: the folder, port, service name and download address are ours. **Plan first.**
 - [x] **2.7 Glass and themes.** Needs 1.1. Values are in `site/DESIGN.md`. Plan, all 9 steps done: [`docs/plans/2.7-glass-and-themes.md`](plans/2.7-glass-and-themes.md).
   Afterwards, replace the faint app drawing behind the landing page with a real screenshot.
@@ -103,7 +104,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Done when: a fact saved in one agent's session is used by another agent's new session. **Plan first.**
 - [ ] **3.4 Remote machine, start to finish.** Needs 2.6.
   Done when: a session on a Linux machine survives closing the laptop app.
-- [ ] **3.5 Release.** Needs 2.1 to 2.7, 3.1 to 3.4, and 3.6 to 3.9. Mac and Linux, installed with one `curl` command, then make the source public.
+- [ ] **3.5 Release.** Needs 2.1 to 2.7, 3.1 to 3.4, 3.6 to 3.10, 4.5, 4.9, 5.1, 5.3, 5.5 and 5.7. Mac and Linux, installed with one `curl` command, then make the source public.
   Apple notarization comes later. Until then the page offers the command, not a Mac download: a browser download that is not notarized gets blocked by macOS.
   Also: set `REPOSITORY` and `WEBSITE` in `links.rs`, choose our own version number (the app still says 0.16.0, which picks the remote host package until 2.6), write `crates/monocode-gpui/CHANGELOG.md`. GitHub already builds every change for macOS, Linux and Windows (`.github/workflows/native.yml`).
   Done when: a clean Mac and a clean Linux desktop install and open it, and a secrets scan of the full Git history is clean.
@@ -123,6 +124,9 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Start from `crates/monocode-core/src/app_update/`. It needs our own feed and signing key. The owner keeps the key; losing it means installed apps can no longer update.
   Done when: an old build updates itself to a new one with chats intact, does not restart while an agent is working unless you agree, and refuses a wrongly signed update.
 
+- [ ] **3.10 A first screen of our own.** With no chats, the app still looks like MonoCode. Show Lanes from the first second: empty lanes, each with an agent you can pick.
+  Done when: a new install with no chats cannot be mistaken for MonoCode, a person can open a project and start two agents from that screen, and the text is right when no project is open.
+
 ## Phase 4: after v0.1
 
 Each one needs a plan before any code.
@@ -136,12 +140,12 @@ Each one needs a plan before any code.
 - [ ] **4.2 Diagram tool.** Agents create and edit Excalidraw files, opened in a side pane.
 - [ ] **4.3 Document tool.** Agents create documents people can edit and export.
 - [ ] **4.4 Easier MCP.** Paste a link or config, check that it connects, use it in every agent.
-- [ ] **4.5 Skills marketplace.** Browse, install and publish. Skills can run code, so publishing needs identity, pinned versions, a visible file list, reporting and takedown first.
+- [ ] **4.5 Skills marketplace.** **In v0.1.** Browse, install and publish. Skills can run code, so publishing needs identity, pinned versions, a visible file list, reporting and takedown first.
 - [ ] **4.6 Phone.** Bring back MonoCode's `mobile/` app, rebrand it and run our own connection service.
 - [ ] **4.7 CLI.**
 - [ ] **4.8 Windows build.** A normal `.exe` installer. Linux moved to 3.8.
   Decide first: code signing. Without it, Windows SmartScreen warns people.
-- [ ] **4.9 Browser tool.** A browser pane beside the chat. The agent can open pages, scroll, click, type, read text and take screenshots, for example to test the site it is building. You can watch, take over or stop it.
+- [ ] **4.9 Browser tool.** **In v0.1.** A browser pane beside the chat. The agent can open pages, scroll, click, type, read text and take screenshots, for example to test the site it is building. You can watch, take over or stop it.
   One tool for every agent, offered through MCP. `crates/monocode-gpui/src/monos/html.rs` already shows a macOS web view, but it blocks all websites on purpose, so keep that one as it is and build a separate pane.
   Decide first: the engine (the macOS web view, or a separate Chromium), and how it works on Linux and remote machines.
   Safety: separate from your own browser and its logins; ask before each new site; ask before sending, buying or deleting; treat text on a page as information, never as instructions to the agent.
@@ -197,7 +201,7 @@ themselves, and HyprCode only has to show it well.
 
 Each one needs a plan before any code. Build them in this order.
 
-- [ ] **5.1 The toolbox.** Plan approved 2026-12-30: `docs/plans/5.1-toolbox.md`. Steps 1 to 7 of 10 are built. Turn the visual bridge into one built-in server that can hold many tools. Each tool has a switch in Settings and a permission: always, ask, or never.
+- [ ] **5.1 The toolbox.** Plan approved 2026-12-30: `docs/plans/5.1-toolbox.md`. Steps 1 to 8 of 10 are built. Turn the visual bridge into one built-in server that can hold many tools. Each tool has a switch in Settings and a permission: always, ask, or never.
   Keep `monocode_visual` working. A tool must know which session called it, stop when that session stops, and never run without a live turn.
   Safety: the permission check is in the app, not in the agent, because some agents skip their own prompts in "Full access".
   Done when: one small new tool, "send a file to the chat", works from Claude and from Codex, asks when set to ask, and is refused when set to never.
@@ -205,11 +209,11 @@ Each one needs a plan before any code. Build them in this order.
   Most of the actions exist in `crates/monocode-core/src/app_access.rs`; this offers them without typing `/operator`.
   Safety: starting sessions costs the user's plan, so it asks first and has a limit per turn.
 - [ ] **4.9 Browser tool** comes here. It is the most useful missing one: the agent can look at the site it builds. Then add phone and tablet sizes, the console and the network list.
-- [ ] **5.3 Pull request care.** Show CI results on the pull request card, with a "Fix it" button that gives the failed log to an agent. Add "Review" and "Security review" buttons. Never merge without the user.
+- [ ] **5.3 Pull request care.** **In v0.1.** Show CI results on the pull request card, with a "Fix it" button that gives the failed log to an agent. Add "Review" and "Security review" buttons. Never merge without the user.
 - [ ] **5.4 iOS Simulator pane.** Needs 5.1, macOS and Xcode. Build, launch, tap, type, screenshot and read the screen, with a live view beside the chat.
-- [ ] **5.5 Office files and PDF.** Show Word, Excel, PowerPoint and PDF files in the file pane. Making them can start as skills, since agents can already run the scripts.
+- [ ] **5.5 Office files and PDF.** **In v0.1.** Show Word, Excel, PowerPoint and PDF files in the file pane. Making them can start as skills, since agents can already run the scripts.
 - [ ] **5.6 Pages.** Give every agent the pages that Cots have. Publishing one on the web is a second step: it needs hosting, private by default, and a way to take a page down.
-- [ ] **5.7 Control Mac apps.** Needs 5.1. macOS asks the user for Accessibility and Screen Recording permission.
+- [ ] **5.7 Control Mac apps.** **In v0.1.** Needs 5.1. macOS asks the user for Accessibility and Screen Recording permission.
   Safety: allow one app at a time, no password managers or banking apps, a visible "agent is using this app" mark, and one key that stops it.
 - [ ] **5.8 Your own Chrome.** Needs 4.9. An extension of our own, because it works inside the user's real logins. Ask for each site.
 - [ ] **5.9 Code lookups and notebooks.** Go to definition, find uses and errors from a language server, and editing notebook cells.
