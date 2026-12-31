@@ -24,11 +24,7 @@ pub(crate) enum Section {
 pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
     (
         "App",
-        &[
-            Section::General,
-            Section::Appearance,
-            Section::Keybindings,
-        ],
+        &[Section::General, Section::Appearance, Section::Keybindings],
     ),
     (
         "Agents",
