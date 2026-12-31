@@ -1,8 +1,8 @@
-//! Introduce CLI visual discovery once to contexts without native MCP tools.
+//! Introduce CLI tool discovery once to contexts without native MCP tools.
 use monocode_core::{provider::Kind, store::Store};
 use std::path::Path;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 pub(super) struct Discovery {
     key: String,
@@ -38,8 +38,8 @@ impl Discovery {
 
     pub(super) fn prepend(&self, prompt: String) -> String {
         format!(
-            "Optional native visuals are available; API reference: {} visual docs.\n\n{prompt}",
-            super::shlex_quote(&self.executable),
+            "HyprCode tools: {cli} tool list and {cli} tool call NAME --json JSON (use - for stdin, retry with --request-id ID).\n\n{prompt}",
+            cli = super::shlex_quote(&self.executable),
         )
     }
 
@@ -174,6 +174,37 @@ mod tests {
                     .unwrap()
                     .is_some()
             );
+        }
+    }
+
+    #[test]
+    fn visual_only_chats_get_the_tool_command_once() {
+        let (_fixture, store) = fixture();
+        for path in [
+            "/Applications/Hypr Code.app/Contents/MacOS/HyprCode",
+            "/dev work/target/native-dev/monocode-gpui",
+        ] {
+            let prepare = || {
+                Discovery::prepare(
+                    &store,
+                    7,
+                    Kind::Pi,
+                    "default",
+                    Some("chat"),
+                    Path::new(path),
+                )
+                .unwrap()
+            };
+            let old = serde_json::json!({"version":1,"providerId":"chat","executable":path});
+            store
+                .save_setting("visual-discovery:7:pi:default", &old.to_string())
+                .unwrap();
+            let discovery = prepare().unwrap();
+            let prompt = discovery.prepend("hello".into());
+            assert!(prompt.contains(&format!(r#""{path}" tool list"#)));
+            assert!(prompt.contains("tool call NAME --json"));
+            discovery.remember(&store, Some("chat")).unwrap();
+            assert!(prepare().is_none());
         }
     }
 

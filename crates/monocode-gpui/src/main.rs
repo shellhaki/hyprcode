@@ -187,6 +187,16 @@ fn main() {
         }
         return;
     }
+    if cli_args.first().is_some_and(|a| a == "tool") {
+        match monocode_core::visual_bridge::tool_client(&cli_args[1..]) {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "visual") {
         match monocode_core::visual_bridge::client(&cli_args[1..]) {
             Ok(value) => {
@@ -248,7 +258,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "monocode-gpui [--cwd PATH] [--dev-data | --release-data | --db PATH]\nDevelopment and release builds use separate HyprCode databases. MonoCode's data is never opened.\n--dev-data opens the development database.\n--release-data opens the database of the installed app.\n--db PATH opens a specific database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "monocode-gpui [--cwd PATH] [--dev-data | --release-data | --db PATH]\nDevelopment and release builds use separate HyprCode databases. MonoCode's data is never opened.\n--dev-data opens the development database.\n--release-data opens the database of the installed app.\n--db PATH opens a specific database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\ntool list or tool call NAME --json JSON|- [--request-id ID] uses the current chat.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }

@@ -367,6 +367,10 @@ impl SessionCapability {
             }
             return Ok(false);
         }
+        if tool.helps.is_some() {
+            *active.accepted.entry(tool.name).or_default() += 1;
+            return Ok(true);
+        }
         // Bound remembered receipts across a long-lived session. Pending
         // requests are never evicted; older settled receipt ids may expire.
         if self.receipts.len() >= 512 {
@@ -659,6 +663,18 @@ fn serve(
         if wire.request_id.is_empty() || wire.request_id.len() > 128 {
             return Err("Invalid request id".into());
         }
+        if wire.tool == LIST {
+            let sessions = hub
+                .sessions
+                .lock()
+                .map_err(|_| "HyprCode session unavailable")?;
+            let turn = sessions
+                .get(&wire.session)
+                .and_then(|s| s.active.as_ref())
+                .filter(|t| Some(t.generation) == generation && !t.cancel.load(Ordering::Relaxed))
+                .ok_or("HyprCode tools need a running turn")?;
+            return Ok(catalog(turn, &toolbox::PERMISSIONS));
+        }
         let signature = Sha256::digest(
             serde_json::to_vec(&(&wire.tool, &wire.input)).map_err(|e| e.to_string())?,
         )
@@ -712,6 +728,9 @@ fn serve(
             }
             connection.take();
             std::thread::sleep(Duration::from_millis(25));
+        }
+        if tool.helps.is_some() {
+            return Ok(json!({"ok":true}));
         }
         drop(call);
         let started = Instant::now();
@@ -788,9 +807,29 @@ fn visual_document(request_id: &str, input: &Value) -> Result<VisualDocument, St
     Ok(document)
 }
 
-/// Checks a call and completes its input. Refuses a tool the app cannot run,
-/// such as the ones `mcp_response` answers by itself.
+const LIST: &str = "tools/list";
+
+fn catalog(turn: &ActiveTurn, permissions: &toolbox::Permissions) -> Value {
+    let tools: Vec<_> = toolbox::definitions()
+        .into_iter()
+        .zip(toolbox::TOOLS)
+        .filter_map(|(definition, tool)| {
+            permissions
+                .check(tool, turn.access, turn.plan)
+                .ok()
+                .map(|_| definition)
+        })
+        .collect();
+    json!({"ok":true,"tools":tools})
+}
+
 fn prepare(name: &str, request_id: &str, input: &Value) -> Result<(&'static Tool, Value), String> {
+    if let Some(helper) = name.strip_prefix("local/") {
+        let tool = toolbox::find(helper)
+            .filter(|t| t.helps.is_some())
+            .ok_or("Unknown local tool")?;
+        return Ok((tool, input.clone()));
+    }
     let tool = toolbox::find(name).ok_or_else(|| format!("Unknown tool: {name}"))?;
     let input = match tool.name {
         "visual_show" => {
@@ -802,12 +841,11 @@ fn prepare(name: &str, request_id: &str, input: &Value) -> Result<(&'static Tool
     Ok((tool, input))
 }
 
-/// Sends a call to the app and waits until the turn has run it.
-fn call_tool(
+fn tool_wire(
     name: &str,
     mut input: Value,
     environment: &HashMap<String, String>,
-) -> Result<Value, String> {
+) -> Result<(Wire, Value), String> {
     let request_id = match input
         .as_object_mut()
         .ok_or("Tool input must be an object")?
@@ -821,18 +859,16 @@ fn call_tool(
         return Err("Request id must contain 1–128 bytes".into());
     }
     // The app checks again. A bad input fails here without a session.
-    let (_, prepared) = prepare(name, &request_id, &input)?;
+    let prepared = if name == LIST {
+        Value::Null
+    } else {
+        prepare(name, &request_id, &input)?.1
+    };
     let get = |key| {
         environment
             .get(key)
             .ok_or("This tool needs a running HyprCode session")
     };
-    let endpoint: SocketAddr = get(ENV_ENDPOINT)?
-        .parse()
-        .map_err(|_| "Invalid tool endpoint")?;
-    if !endpoint.ip().is_loopback() {
-        return Err("Tool endpoint must be loopback".into());
-    }
     let wire = Wire {
         session: get(ENV_SESSION)?
             .parse()
@@ -842,6 +878,28 @@ fn call_tool(
         tool: name.to_owned(),
         input,
     };
+    Ok((wire, prepared))
+}
+
+/// Sends a call to the app and waits until the turn has run it.
+fn call_tool(
+    name: &str,
+    input: Value,
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let (wire, prepared) = tool_wire(name, input, environment)?;
+    let endpoint: SocketAddr = environment
+        .get(ENV_ENDPOINT)
+        .ok_or("This tool needs a running HyprCode session")?
+        .parse()
+        .map_err(|_| "Invalid tool endpoint")?;
+    if !endpoint.ip().is_loopback() {
+        return Err("Tool endpoint must be loopback".into());
+    }
+    let message = serde_json::to_string(&wire).map_err(|e| e.to_string())?;
+    if message.len() >= MAX_WIRE_BYTES {
+        return Err("Tool request exceeds 1 MiB".into());
+    }
     let mut stream =
         TcpStream::connect_timeout(&endpoint, Duration::from_secs(3)).map_err(|e| e.to_string())?;
     stream
@@ -850,12 +908,7 @@ fn call_tool(
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    writeln!(
-        stream,
-        "{}",
-        serde_json::to_string(&wire).map_err(|e| e.to_string())?
-    )
-    .map_err(|e| e.to_string())?;
+    writeln!(stream, "{message}").map_err(|e| e.to_string())?;
     let mut response = String::new();
     BufReader::new(stream.take(MAX_WIRE_BYTES as u64))
         .read_line(&mut response)
@@ -907,6 +960,81 @@ fn current_environment() -> HashMap<String, String> {
         .into_iter()
         .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect()
+}
+
+pub fn tool_client(args: &[String]) -> Result<Value, String> {
+    let (name, input) = tool_args(args, std::io::stdin())?;
+    invoke(name, input, &current_environment())
+}
+
+fn tool_args(args: &[String], stdin: impl Read) -> Result<(&str, Value), String> {
+    const USAGE: &str = "Usage: tool list | tool call NAME --json JSON|- [--request-id ID]";
+    if matches!(args, [action] if action == "list") {
+        return Ok((LIST, json!({})));
+    }
+    let [action, name, flag, json, rest @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if action != "call" || flag != "--json" {
+        return Err(USAGE.into());
+    }
+    if toolbox::find(name).is_none() {
+        return Err(format!("Unknown tool: {name}"));
+    }
+    let mut buffer = String::new();
+    let data = if json == "-" {
+        stdin
+            .take((MAX_WIRE_BYTES + 1) as u64)
+            .read_to_string(&mut buffer)
+            .map_err(|e| e.to_string())?;
+        &buffer
+    } else {
+        json
+    };
+    if data.len() > MAX_WIRE_BYTES {
+        return Err("Tool input exceeds 1 MiB".into());
+    }
+    let mut input: Value = serde_json::from_str(data).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let args = input
+        .as_object_mut()
+        .ok_or("Tool input must be an object")?;
+    match rest {
+        [] => (),
+        [flag, id] if flag == "--request-id" => {
+            if args.insert("requestId".into(), json!(id)).is_some() {
+                return Err("Provide requestId only once".into());
+            }
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok((name, input))
+}
+
+fn invoke(
+    name: &str,
+    input: Value,
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    match name {
+        "visual_docs" | "visual_check" => {
+            // The helper runs locally only after the app admits the call.
+            call_tool(&format!("local/{name}"), input.clone(), environment)?;
+            local_tool(name, &input)
+        }
+        _ => call_tool(name, input, environment),
+    }
+}
+
+fn local_tool(name: &str, input: &Value) -> Result<Value, String> {
+    match name {
+        "visual_docs" => Ok(documentation()),
+        "visual_check" => check(
+            input["source"]
+                .as_str()
+                .ok_or("source must be a JavaScript string")?,
+        ),
+        _ => Err("Unknown local tool".into()),
+    }
 }
 
 pub fn client(args: &[String]) -> Result<Value, String> {
@@ -1062,16 +1190,18 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
             json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":SERVER,"version":env!("CARGO_PKG_VERSION")}}),
         ),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":crate::toolbox::definitions()})),
+        "tools/list" => Ok(call_tool(LIST, json!({}), environment)
+            .unwrap_or_else(|_| json!({"tools":toolbox::definitions()}))),
         "tools/call" => {
             let input = request["params"]["arguments"].clone();
-            let result = match request["params"]["name"].as_str().unwrap_or("") {
-                "visual_docs" => Ok(documentation()),
-                "visual_check" => input["source"]
-                    .as_str()
-                    .ok_or("source must be a JavaScript string".into())
-                    .and_then(check),
-                name => call_tool(name, input, environment),
+            let name = request["params"]["name"].as_str().unwrap_or("");
+            let result = if environment.is_empty() && matches!(name, "visual_docs" | "visual_check")
+            {
+                local_tool(name, &input)
+            } else if toolbox::find(name).is_some() {
+                invoke(name, input, environment)
+            } else {
+                Err(format!("Unknown tool: {name}"))
             };
             Ok(match result {
                 Ok(value) => {
@@ -1173,6 +1303,70 @@ mod tests {
             wait,
             now,
         )
+    }
+
+    #[test]
+    fn tool_command_uses_the_turn_for_never_ask_and_retry() {
+        let args = ["call", "send_file", "--json", "-", "--request-id", "same"].map(String::from);
+        let (name, input) = tool_args(&args, &br#"{"path":"Sam's report.pdf"}"#[..]).unwrap();
+        let env = HashMap::from([
+            (ENV_SESSION.into(), "1".into()),
+            (ENV_TOKEN.into(), "test-key".into()),
+        ]);
+        let (wire, input) = tool_wire(name, input, &env).unwrap();
+        assert_eq!(wire.request_id, "same");
+        assert_eq!(wire.input, json!({"path":"Sam's report.pdf"}));
+        let call = Call {
+            tool: toolbox::find(&wire.tool).unwrap(),
+            input,
+            generation: 1,
+            reply: mpsc::channel().0,
+        };
+        let (mut session, calls) = chat();
+        let permissions = toolbox::Permissions::default();
+        let now = Instant::now();
+        let mut wait = Wait::new(now);
+        let poll = |session: &mut SessionCapability, wait: &mut Wait, at| {
+            session.queue(&permissions, &wire, "file", &call, wait, at)
+        };
+        permissions.replace(HashMap::from([(name.into(), "never".into())]));
+        let list = catalog(session.active.as_ref().unwrap(), &permissions);
+        assert!(!list.to_string().contains(name));
+        assert!(poll(&mut session, &mut wait, now)
+            .unwrap_err()
+            .contains("turned off"));
+        permissions.replace(HashMap::from([(name.into(), "ask".into())]));
+        assert_eq!(poll(&mut session, &mut wait, now), Ok(false));
+        let later = now + Duration::from_secs(45);
+        assert_eq!(poll(&mut session, &mut wait, later), Err(RETRY.into()));
+        assert_eq!(poll(&mut session, &mut Wait::new(later), later), Ok(false));
+        assert_eq!(session.active.as_ref().unwrap().pending.len(), 1);
+        assert!(calls.try_recv().is_err());
+        session.active = None;
+        assert!(poll(&mut session, &mut wait, later)
+            .unwrap_err()
+            .contains("ended"));
+    }
+
+    #[test]
+    fn tool_command_rejects_bad_input_and_missing_session() {
+        let args = |name: &str, json: &str| ["call", name, "--json", json].map(String::from);
+        for bad in [
+            args("wrong", "{}"),
+            args("send_file", "["),
+            args("send_file", "[]"),
+        ] {
+            assert!(tool_args(&bad, std::io::empty()).is_err());
+        }
+        for args in [
+            vec!["list".into()],
+            args("send_file", r#"{"path":"file"}"#).to_vec(),
+        ] {
+            let (name, input) = tool_args(&args, std::io::empty()).unwrap();
+            assert!(invoke(name, input, &HashMap::new())
+                .unwrap_err()
+                .contains("running"));
+        }
     }
 
     #[test]

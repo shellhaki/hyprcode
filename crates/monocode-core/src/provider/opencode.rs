@@ -266,12 +266,16 @@ fn service_url(output: &str) -> Option<String> {
 }
 /// OpenCode's shared v2 service is started once, outside any thread, so its
 /// shell tools never see a thread's app credentials. Threads with app access
-/// (/operator and Monos) run their own `serve` child instead.
+/// or toolbox access run their own `serve` child instead.
 fn shared_service(request: &Request, v2: bool) -> bool {
     v2 && !request
         .settings
         .environment
-        .contains_key("MONOCODE_APP_ENDPOINT")
+        .contains_key("MONOCODE_VISUAL_ENDPOINT")
+        && !request
+            .settings
+            .environment
+            .contains_key("MONOCODE_APP_ENDPOINT")
 }
 fn serve_command(
     request: &Request,
@@ -799,6 +803,13 @@ mod tests {
         };
         assert!(shared_service(&request, true));
         assert!(!shared_service(&request, false));
+        let env = &mut request.settings.environment;
+        env.insert("MONOCODE_VISUAL_ENDPOINT".into(), "127.0.0.1:1".into());
+        assert!(!shared_service(&request, true));
+        request
+            .settings
+            .environment
+            .remove("MONOCODE_VISUAL_ENDPOINT");
         request
             .settings
             .environment
