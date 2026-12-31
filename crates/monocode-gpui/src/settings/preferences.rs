@@ -21,6 +21,7 @@ pub(crate) struct Preferences {
     pub file_tabs: String,
     pub file_word_wrap: bool,
     pub file_view_mode: String,
+    #[serde(default)]
     pub tab_animations: bool,
     pub notes: bool,
     pub quick_composer: bool,
@@ -129,7 +130,7 @@ impl Default for Preferences {
             file_tabs: "pane".into(),
             file_word_wrap: true,
             file_view_mode: "preview".into(),
-            tab_animations: false,
+            tab_animations: true,
             notes: true,
             quick_composer: true,
             search_panel: false,
@@ -197,6 +198,14 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    /// Older workspaces may omit the entire preferences object.
+    pub(crate) fn legacy_defaults() -> Self {
+        Self {
+            tab_animations: false,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn tool_permission(
         &self,
         tool: &monocode_core::toolbox::Tool,
@@ -305,6 +314,7 @@ impl Preferences {
     /// SettingsView's Restore defaults: the Appearance page only.
     pub(crate) fn restore_appearance(&mut self) {
         let d = Self::default();
+        self.tab_animations = d.tab_animations;
         self.theme = d.theme;
         self.glass_dark = d.glass_dark;
         self.glass_light = d.glass_light;
@@ -380,6 +390,14 @@ mod decoration_tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn old_preferences_keep_tabs_still_until_reset() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!prefs.tab_animations);
+        prefs.restore_appearance();
+        assert!(prefs.tab_animations);
     }
 
     #[test]

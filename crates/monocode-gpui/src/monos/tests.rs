@@ -590,6 +590,9 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
     cx.run_until_parked();
     let manager = window
         .update(cx, |shell, _, cx| {
+            // These tests exercise the shared title strip in the tabbed layouts.
+            shell.workspace.lanes_layout = false;
+            shell.workspace.preferences.tab_animations = false;
             shell.workspace.right_panel_open = true;
             cx.notify();
             shell.mono_manager()

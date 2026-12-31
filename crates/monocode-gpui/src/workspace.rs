@@ -132,6 +132,7 @@ pub(crate) struct Workspace {
     /// Original layout: separate project and session sidebars.
     pub classic_layout: bool,
     /// Agents side by side above a dock, in place of tabs and the sidebar.
+    #[serde(default)]
     pub lanes_layout: bool,
     /// The new single-sidebar layout can keep its full-height, square frame.
     pub new_layout_boxy: bool,
@@ -146,6 +147,7 @@ pub(crate) struct Workspace {
     pub new_layout_prompt_dismissed: bool,
     /// The rail stops asking for a GitHub star once dismissed.
     pub github_star_prompt_dismissed: bool,
+    #[serde(default = "crate::settings::Preferences::legacy_defaults")]
     pub preferences: crate::settings::Preferences,
     pub session_filters: monocode_core::session_filters::Filters,
     pub project_appearance: HashMap<String, monocode_core::project_appearance::ProjectAppearance>,
@@ -348,8 +350,7 @@ impl Default for Workspace {
             actions: HashMap::new(),
             last_actions: HashMap::new(),
             classic_layout: false,
-            // Fresh installs start on the boxy frame; saved choices are kept.
-            lanes_layout: false,
+            lanes_layout: true,
             new_layout_boxy: true,
             project_rail_open: true,
             project_rail_monos_pinned: false,
@@ -1223,6 +1224,23 @@ pub(crate) fn project_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn fresh_and_saved_appearance() {
+        let fresh = super::Workspace::restore(None, &[], "");
+        assert!(fresh.lanes_layout && fresh.preferences.tab_animations);
+        for saved in [
+            r#"{}"#,
+            r#"{"preferences":{}}"#,
+            r#"{"lanes_layout":false,"preferences":{"tab_animations":false}}"#,
+        ] {
+            let old = super::Workspace::restore(Some(saved), &[], "");
+            assert!(!old.lanes_layout && !old.preferences.tab_animations);
+        }
+        let saved = serde_json::to_string(&fresh).unwrap();
+        let reopened = super::Workspace::restore(Some(&saved), &[], "");
+        assert!(reopened.lanes_layout && reopened.preferences.tab_animations);
+    }
+
+    #[test]
     fn legacy_empty_session_choices_survive_upgrade_and_new_choices_take_precedence() {
         for (preferences, expected) in [
             (serde_json::json!({}), "ink"),
@@ -1660,6 +1678,7 @@ mod tests {
             &[(1, "/work".into()), (2, "/work".into())],
             "/work",
         );
+        assert!(!restored.lanes_layout && !restored.preferences.tab_animations);
         assert_eq!(restored.tabs, [1]);
         assert_eq!(restored.active, Some(2));
         assert!(restored.layouts[&1].is_split());

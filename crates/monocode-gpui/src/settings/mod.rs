@@ -543,8 +543,7 @@ impl SettingsView {
         self.accent_custom_open = false;
         self.theme_color = None;
         self.update(cx, |p| p.restore_appearance());
-        // onInsetLayout(INSET_LAYOUT_DEFAULT): React's default is the classic layout.
-        cx.emit(SettingsEvent::NewLayout(false));
+        cx.emit(SettingsEvent::Lanes(true));
     }
     /// Jump to a search result, on this page or another.
     fn go(&mut self, result: model::SearchResult, cx: &mut Context<Self>) {

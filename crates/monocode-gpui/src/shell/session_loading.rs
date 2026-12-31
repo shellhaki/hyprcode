@@ -326,7 +326,11 @@ mod tests {
         }
         let first = summaries[0].id;
         let oldest = summaries[999].id;
-        let mut workspace = Workspace::default();
+        // Only the active tab is visible here. Lanes also loads strip previews.
+        let mut workspace = Workspace {
+            lanes_layout: false,
+            ..Workspace::default()
+        };
         workspace.open(oldest);
         workspace.open(first);
         let saved = serde_json::to_string(&workspace).unwrap();

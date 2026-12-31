@@ -874,6 +874,13 @@ impl Shell {
             .unwrap_or_default();
         Self::new_with_metadata(store, summaries, cwd, saved, metadata, cx)
     }
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn refresh_reduce_motion(cx: &mut App) {
+        cx.set_reduce_motion(
+            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+        );
+    }
+
     pub(crate) fn new_with_metadata(
         store: Database,
         summaries: Vec<Session>,
@@ -882,6 +889,8 @@ impl Shell {
         sidebar_metadata: monocode_core::store::SessionSidebarMetadata,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(all(target_os = "macos", not(test)))]
+        Self::refresh_reduce_motion(cx);
         crate::accounts::install(store.clone(), cx);
         let remote_dir = locked(&store)
             .ok()
@@ -8742,6 +8751,8 @@ impl Render for Shell {
                     this.window_active = window.is_window_active();
                     // The next draw turns solid or back when this changed.
                     crate::transparency::refresh();
+                    #[cfg(all(target_os = "macos", not(test)))]
+                    Self::refresh_reduce_motion(cx);
                     this.refresh_notification_permission();
                     cx.notify();
                 }));
@@ -11067,6 +11078,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn fresh_lanes_offer_project_and_chat_controls(cx: &mut TestAppContext) {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    Shell::new(Arc::new(Mutex::new(store)), vec![], String::new(), None, cx)
+                })
+            })
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for control in [
+            "lanes",
+            "new-lane",
+            "sidebar-project-button",
+            "toggle-sidebar",
+            "composer-box",
+        ] {
+            let bounds = visual
+                .debug_bounds(control)
+                .unwrap_or_else(|| panic!("missing {control}"));
+            assert!(
+                bounds.size.width > px(0.) && bounds.size.height > px(0.),
+                "{control}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn reduce_motion_overrides_tab_animations(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.workspace.preferences.tab_animations = true;
+                cx.set_reduce_motion(true);
+                shell.title_tab_selection =
+                    (None, Some(TitleTab::Session(a)), std::time::Instant::now());
+                shell.tabs(window, cx);
+                assert_eq!(shell.title_tab_selection.1, Some(TitleTab::Session(b)));
+                assert!(shell.title_tab_selection.0.is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn crowded_tabs_fit_and_hold_the_new_tab_button_still_while_one_opens(cx: &mut TestAppContext) {
         let (window, _, _) = window(cx);
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -12295,6 +12353,8 @@ mod tests {
         let ids = (a.id, b.id);
         // Layout tests start from the rounded frame and opt into boxy.
         let mut state = Workspace {
+            lanes_layout: false,
+            preferences: crate::settings::Preferences::legacy_defaults(),
             new_layout_boxy: false,
             ..Default::default()
         };
