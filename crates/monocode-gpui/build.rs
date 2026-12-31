@@ -17,6 +17,26 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon(&manifest_dir);
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let source = "src/file_editor/pdf.c";
+        println!("cargo:rerun-if-changed={source}");
+        let object = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("pdf.o");
+        let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            _ => panic!("Unsupported Mac architecture"),
+        };
+        assert!(
+            std::process::Command::new("clang")
+                .args(["-arch", arch, "-fblocks", "-c", source, "-o"])
+                .arg(&object)
+                .status()
+                .unwrap()
+                .success()
+        );
+        println!("cargo:rustc-link-arg={}", object.display());
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    }
     dependency_guard::check(&manifest_dir);
 }
 
