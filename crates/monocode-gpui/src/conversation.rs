@@ -2754,21 +2754,21 @@ impl Conversation {
                     }
                 }
                 let used = if names.is_empty() {
-                    "No guides used yet.".into()
+                    "None yet".into()
                 } else {
                     names.join(", ")
                 };
                 (
                     "hstack",
                     vec![
+                        MenuItem::Note(
+                            "hstack gives every agent the habits of a senior engineer: plan, check, test.".into(),
+                        ),
+                        MenuItem::Header("Guides in this chat".into()),
+                        MenuItem::Note(used.into()),
                         MenuAction::new("hstack-toggle", "hstack")
                             .toggle(true)
                             .into(),
-                        MenuItem::Note(
-                            "hstack helps agents plan, check and test software changes.".into(),
-                        ),
-                        MenuItem::Header("Guides used in this chat".into()),
-                        MenuItem::Note(used.into()),
                     ],
                     288.,
                     MenuStyle::Access,
@@ -3033,6 +3033,10 @@ impl Conversation {
     }
     fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let hstack = !self.is_remote()
+            && self
+                .composer_anchor
+                .get()
+                .is_some_and(|b| b.size.width >= px(400.))
             && cx
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| p.hstack_enabled);
@@ -3091,7 +3095,7 @@ impl Conversation {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .child(self.composer_anchor.probe())
+            .child(self.composer_anchor.layout_probe())
             .children(menu)
             .children(self.model_list_popover(cx))
             .children(self.orchestration_card(cx))
@@ -3875,6 +3879,23 @@ mod composer_motion_tests {
         assert!(visual.debug_bounds("composer-hstack").is_some());
         window
             .update(visual, |c, w, cx| {
+                let (_, items, _, _) = c.menu_items(ComposerMenu::Hstack, &mut Vec::new(), w, cx);
+                let [
+                    MenuItem::Note(intro),
+                    MenuItem::Header(title),
+                    MenuItem::Note(names),
+                    MenuItem::Action(toggle),
+                ] = items.as_slice()
+                else {
+                    panic!("expected guide details before the switch");
+                };
+                assert_eq!(
+                    intro.as_ref(),
+                    "hstack gives every agent the habits of a senior engineer: plan, check, test."
+                );
+                assert_eq!(title.as_ref(), "Guides in this chat");
+                assert_eq!(names.as_ref(), "None yet");
+                assert_eq!(toggle.id.as_ref(), "hstack-toggle");
                 c.toggle_menu(ComposerMenu::Hstack, w, cx);
                 assert!(c.menu_is(ComposerMenu::Hstack));
                 c.menu_choice("hstack-toggle", cx);

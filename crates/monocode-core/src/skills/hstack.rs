@@ -102,10 +102,16 @@ fn guide_name(path: &str) -> Option<String> {
     }
     let file = parts.pop()?;
     let folder = *parts.last()?;
-    if !parts
-        .iter()
-        .any(|s| *s == "hstack" || s.starts_with("hstack-"))
-    {
+    let is_skill = |s: &str| s == "hstack" || s.starts_with("hstack-");
+    let relative = file == "SKILL.md"
+        && !path.starts_with(['/', '\\'])
+        && !path.split(['/', '\\']).any(|part| part == "..")
+        && is_skill(parts.first()?);
+    let installed = parts.iter().enumerate().any(|(i, part)| {
+        is_skill(part)
+            && (parts[..i].contains(&"skills") || parts[..i].ends_with(&["hstack", VERSION]))
+    });
+    if !relative && !installed {
         return None;
     }
     let name = match file {
@@ -113,6 +119,10 @@ fn guide_name(path: &str) -> Option<String> {
         "NOTICE.md" | "LICENSE.md" => return None,
         _ => file.strip_suffix(".md")?,
     };
+    display_name(name)
+}
+
+fn display_name(name: &str) -> Option<String> {
     let name = name.to_lowercase().replace(['-', '_'], " ");
     match name.as_str() {
         "" => None,
@@ -120,6 +130,66 @@ fn guide_name(path: &str) -> Option<String> {
         "testing" => Some("tests".into()),
         _ => Some(name),
     }
+}
+
+fn router_guides(command: &str, output: &str) -> Option<Vec<String>> {
+    // Only inspect the invocation line, never the summary in a here-document.
+    let line = command.lines().next()?;
+    if line.len() > 4000 {
+        return None;
+    }
+    let (prefix, stage) = match line.rsplit_once(['|', ';', '&']) {
+        Some((prefix, stage)) => (shlex::split(prefix.trim_end_matches('&'))?, stage),
+        None => (Vec::new(), line),
+    };
+    let args = shlex::split(stage.split("<<").next()?)?;
+    let [python, script, options @ ..] = args.as_slice() else {
+        return None;
+    };
+    let local = matches!(prefix.as_slice(), [cd, dir] if cd == "cd" && Path::new(dir).ends_with("hstack"))
+        && matches!(script.as_str(), "route.py" | "./route.py");
+    if python.rsplit('/').next()? != "python3"
+        || !(local || Path::new(script).ends_with("hstack/route.py"))
+    {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut read = false;
+    let mut options = options.iter();
+    while let Some(arg) = options.next() {
+        let key = match arg.as_str() {
+            "--compact" | "--why" => continue,
+            "--read" => {
+                read = true;
+                continue;
+            }
+            "--guide" => options.next()?.as_str(),
+            arg => arg.strip_prefix("--guide=")?,
+        };
+        let key = key.trim_start_matches(['/', '$']);
+        if !key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
+        let name = display_name(key.strip_prefix("hstack-").unwrap_or(key))?;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if read && names.is_empty() {
+        names.extend(
+            output
+                .lines()
+                .filter(|line| {
+                    (line.starts_with('/') || line.get(1..3) == Some(":\\"))
+                        && (line.ends_with("/SKILL.md") || line.ends_with(r"\SKILL.md"))
+                })
+                .filter_map(guide_name),
+        );
+    }
+    Some(names)
 }
 
 pub fn guide_names(call: &crate::tool::ToolCall) -> Vec<String> {
@@ -136,6 +206,14 @@ pub fn guide_names(call: &crate::tool::ToolCall) -> Vec<String> {
         }
     } else if shown.action != "Run" {
         return vec![];
+    }
+    if let Some(names) = shown
+        .command
+        .as_deref()
+        .filter(|command| command.contains("route.py"))
+        .and_then(|command| router_guides(command, &call.output))
+    {
+        return names;
     }
     if !shown.steps.is_empty() {
         return shown
@@ -171,6 +249,46 @@ pub fn guide_names(call: &crate::tool::ToolCall) -> Vec<String> {
 mod tests {
     use super::*;
     #[test]
+    fn router_reads_only_selected_guides() {
+        let mut call = crate::tool::ToolCall::new("1", "Bash");
+        for (command, expected) in [
+            ("cd '/some dir'; python3 'my skills/hstack/route.py' --guide /hstack-testing --guide=a11y", vec!["tests", "accessibility"]),
+            ("printf 'rust' | python3 /skills/hstack/route.py --compact --read", vec!["security", "tests"]),
+            ("python3 /skills/hstack/route.py --read <<'EOF'\nrust\nEOF", vec!["security", "tests"]),
+            ("cat <<EOF | python3 /skills/hstack/route.py --compact --read\nrust\nEOF", vec!["security", "tests"]),
+            ("cd '/my skills/hstack'; python3 ./route.py --guide '$hstack-a11y'", vec!["accessibility"]),
+            ("echo 'python3 /skills/hstack/route.py --guide testing'", vec![]),
+            ("python3 /skills/hstack/route.py --compact", vec![]),
+            ("python3 /skills/hstack/route.py --read", vec!["security", "tests"]),
+        ] {
+            call.input = serde_json::json!({"command":command}).to_string();
+            call.output = "Revisit by phase: rust\n/skills/hstack/engineering/security/SKILL.md\nSee /skills/hstack-ui/SKILL.md\n/skills/hstack/engineering/testing/SKILL.md\n".into();
+            assert_eq!(guide_names(&call), expected, "{command}");
+        }
+        call.state = crate::tool::ToolState::Failed;
+        assert!(guide_names(&call).is_empty());
+        call.input = r#"{"command":"python3 /skills/hstack/route.py --guide testing"}"#.into();
+        assert!(guide_names(&call).is_empty());
+    }
+
+    #[test]
+    fn project_files_are_not_guides() {
+        for path in [
+            "hstack-hq/README.md",
+            "hstack/docs/x.md",
+            "/project/hstack-testing/SKILL.md",
+            "/project/hstack/docs/x.md",
+            "/skills-other/hstack/ui.md",
+        ] {
+            assert_eq!(guide_name(path), None, "{path}");
+        }
+        assert_eq!(
+            guide_name("hstack-testing/SKILL.md").as_deref(),
+            Some("tests")
+        );
+    }
+
+    #[test]
     fn guide_paths_and_real_reads_only() {
         assert_eq!(
             guide_name("/data/hstack/0.3.0/hstack/engineering/security/SKILL.md").as_deref(),
@@ -188,6 +306,8 @@ mod tests {
         assert_eq!(guide_name("/project/hstack/../other/SKILL.md"), None);
         let mut call = crate::tool::ToolCall::new("1", "Bash");
         call.input = r#"{"command":"cat '/some dir/hstack-testing/SKILL.md'"}"#.into();
+        assert!(guide_names(&call).is_empty());
+        call.input = r#"{"command":"cat '/some dir/skills/hstack-testing/SKILL.md'"}"#.into();
         assert_eq!(guide_names(&call), ["tests"]);
         call.input = serde_json::json!({"command":r"Get-Content C:\skills\hstack-a11y\SKILL.md"})
             .to_string();

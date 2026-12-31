@@ -177,6 +177,21 @@ mod tests {
         )
     }
     #[test]
+    fn router_guides_fold_with_file_reads() {
+        let mut call = ToolCall::new("router", "Bash");
+        call.input = r#"{"command":"python3 /skills/hstack/route.py --guide testing"}"#.into();
+        let mut read = ToolCall::new("file", "Read");
+        read.input = r#"{"file_path":"hstack-a11y/SKILL.md"}"#.into();
+        let phases =
+            build(&[call, read].map(|call| row("tool", &serde_json::to_string(&call).unwrap())));
+        assert_eq!(
+            phases.guide_label(0).as_deref(),
+            Some("2 guides: tests, accessibility")
+        );
+        assert!(phases.hidden.contains(&1));
+    }
+
+    #[test]
     fn hstack_folds_only_consecutive_guide_calls() {
         let guide = |name: &str| {
             let mut call = ToolCall::new(name, "Read");

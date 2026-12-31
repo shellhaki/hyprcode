@@ -2238,6 +2238,43 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn hstack_fits_the_starter_toolbar_and_yields_to_send(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let window = fresh(
+            cx,
+            "/missing/lanes",
+            vec![Kind::Codex, Kind::Claude, Kind::Omp],
+        );
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, _, cx| {
+                shell.starter_input(cx).unwrap().update(cx, |input, cx| {
+                    input.set_text("hello".into(), cx);
+                });
+            })
+            .unwrap();
+        for width in [820., 340., 820.] {
+            visual.simulate_resize(gpui::size(px(width), px(520.)));
+            visual.run_until_parked();
+            let bar = visual.debug_bounds("composer-toolbar").unwrap();
+            let send = visual.debug_bounds("send-or-stop").unwrap();
+            let chip = visual.debug_bounds("composer-hstack");
+            assert!(send.size.width > px(32.));
+            assert!(visual.debug_bounds("composer-add").unwrap().right() <= send.left());
+            assert!(send.right() <= bar.right() && send.left() >= bar.left());
+            if width == 820. {
+                let chip = chip.unwrap();
+                assert!(chip.left() >= visual.debug_bounds("composer-add").unwrap().right());
+                assert!(chip.right() <= visual.debug_bounds("composer-model").unwrap().left());
+                assert!(chip.right() <= send.left());
+                assert_eq!(chip.center().y, send.center().y);
+            } else {
+                assert!(chip.is_none());
+            }
+        }
+    }
+
+    #[gpui::test]
     fn ideas_fill_only_an_empty_draft_and_picker_changes_the_open_lane(
         cx: &mut gpui::TestAppContext,
     ) {
