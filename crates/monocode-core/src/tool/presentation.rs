@@ -109,17 +109,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         let running = call.state == ToolState::Running;
         let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
         let title = string(&input, &["title"]).unwrap_or_else(|| "a chart".into());
-        let (action, target) = match step {
-            VisualStep::Docs => (
-                if running { "Planning" } else { "Planned" },
-                "a chart".into(),
-            ),
-            VisualStep::Check => (
-                if running { "Checking" } else { "Checked" },
-                "a chart".into(),
-            ),
-            VisualStep::Show => (if running { "Drawing" } else { "Drew" }, title),
-        };
+        let (action, target) = visual_activity(step, running, title);
         return ToolPresentation {
             action: action.into(),
             target,
@@ -271,6 +261,14 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             shown.target = target.into();
             return shown;
         }
+        if let Some(step) = shown.command.as_deref().and_then(visual_cli_step) {
+            let running = call.state == ToolState::Running;
+            let (action, target) = visual_activity(step, running, "a chart".into());
+            shown.action = action.into();
+            shown.target = target;
+            shown.description = None;
+            return shown;
+        }
         if let Some(intent) = shown.command.as_deref().and_then(shell_intent) {
             shown.action = intent.action.into();
             shown.target = if intent.action == "Find" {
@@ -386,8 +384,43 @@ pub fn app_cli_action(command: &str) -> Option<&str> {
     words.windows(3).find_map(|w| {
         let binary = w[0].trim_matches(|c| c == '\'' || c == '"');
         let name = binary.rsplit('/').next().unwrap_or(binary);
-        (w[1] == "app" && name.to_ascii_lowercase().starts_with("monocode") && w[2].contains('.'))
-            .then_some(w[2])
+        (w[1] == "app" && app_binary(name) && w[2].contains('.')).then_some(w[2])
+    })
+}
+
+/// The app's own program, under its name now or in a saved chat.
+fn app_binary(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("hyprcode") || name.starts_with("monocode")
+}
+
+fn visual_activity(step: VisualStep, running: bool, title: String) -> (&'static str, String) {
+    match step {
+        VisualStep::Docs if running => ("Planning", "a chart".into()),
+        VisualStep::Docs => ("Planned", "a chart".into()),
+        VisualStep::Check if running => ("Checking", "a chart".into()),
+        VisualStep::Check => ("Checked", "a chart".into()),
+        VisualStep::Show if running => ("Drawing", title),
+        VisualStep::Show => ("Drew", title),
+    }
+}
+
+/// The app's visual helper in a shell command, for agents without its tools:
+/// `"/Applications/HyprCode.app/…/HyprCode" visual check --input FILE`.
+pub fn visual_cli_step(command: &str) -> Option<VisualStep> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.windows(3).find_map(|w| {
+        let binary = w[0].trim_matches(|c| c == '\'' || c == '"');
+        let name = binary.rsplit('/').next().unwrap_or(binary);
+        if w[1] != "visual" || !(app_binary(name) || binary == "$MONOCODE_VISUAL_EXECUTABLE") {
+            return None;
+        }
+        match w[2] {
+            "docs" => Some(VisualStep::Docs),
+            "check" => Some(VisualStep::Check),
+            "show" => Some(VisualStep::Show),
+            _ => None,
+        }
     })
 }
 
@@ -1098,6 +1131,13 @@ mod visual_tests {
         }
         assert_eq!(visual_tool("other_server:visual_show"), None);
         assert_eq!(visual_tool("visual_publish"), None);
+        assert_eq!(
+            visual_cli_step(
+                "\"/Users/a b/HyprCode.app/Contents/MacOS/HyprCode\" visual check --input x"
+            ),
+            Some(VisualStep::Check)
+        );
+        assert_eq!(visual_cli_step("git visual check"), None);
         let mut call = ToolCall::new("1", "monocode_visual:visual_show");
         call.input = r#"{"title":"Stars per week","source":"return () => null"}"#.into();
         call.state = ToolState::Completed;

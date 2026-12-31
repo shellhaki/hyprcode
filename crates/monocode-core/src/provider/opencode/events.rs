@@ -3,6 +3,7 @@ use super::*;
 use crate::agent::{Question, QuestionItem, QuestionOption};
 use crate::tool::tasks::{AgentRun, AgentStep, Panel};
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 #[derive(Clone)]
 enum Outcome {
@@ -94,6 +95,77 @@ pub(super) struct Pending {
     pub session: String,
     pub wire: String,
     pub form: Option<Value>,
+    /// What "Allow for this session" covers.
+    pub scope: Option<Scope>,
+}
+
+/// An action, and the patterns OpenCode says a lasting answer covers.
+type Scope = (String, Vec<String>);
+
+/// Lasting answers, by the chat's own OpenCode session. They end with the app.
+fn session_rules() -> &'static Mutex<HashMap<String, Vec<Scope>>> {
+    static RULES: OnceLock<Mutex<HashMap<String, Vec<Scope>>>> = OnceLock::new();
+    RULES.get_or_init(Default::default)
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// OpenCode 2 sends `resources` and `save`, OpenCode 1 `patterns` and `always`.
+fn permission_scope(action: &str, permission: &Value) -> Option<Scope> {
+    let mut patterns = strings(&permission["save"]);
+    if patterns.is_empty() {
+        patterns = strings(&permission["always"]);
+    }
+    (!patterns.is_empty()).then(|| (action.to_owned(), patterns))
+}
+
+/// A plain question, and what it is about without ids and other wire data.
+fn permission_card(action: &str, permission: &Value) -> (String, String) {
+    let title = match action {
+        "bash" | "shell" | "command" => "Run a command?",
+        "edit" | "write" | "patch" => "Change a file?",
+        "read" => "Read a file?",
+        "glob" | "grep" | "list" => "Search the files?",
+        "external_directory" => "Use a folder outside this project?",
+        "webfetch" => "Open a web page?",
+        "websearch" => "Search the web?",
+        "subagent" | "task" => "Start a subagent?",
+        _ => "",
+    };
+    let title = if title.is_empty() {
+        format!("Use {action}?")
+    } else {
+        title.into()
+    };
+    let mut detail = permission["metadata"]["command"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_default();
+    if detail.is_empty() {
+        let mut about = strings(&permission["resources"]);
+        if about.is_empty() {
+            about = strings(&permission["patterns"]);
+        }
+        detail = about.join("\n");
+    }
+    // Something we cannot name is shown whole: never ask about nothing.
+    if detail.trim().is_empty() {
+        detail = permission.to_string();
+    }
+    if let Some((_, patterns)) = permission_scope(action, permission) {
+        let covers = patterns.join(", ");
+        if covers != detail {
+            detail.push_str(&format!("\n\nFor this session: {covers}"));
+        }
+    }
+    (title, detail)
 }
 pub(super) struct State {
     pub protocol: Protocol,
@@ -460,21 +532,31 @@ impl State {
                                 && self.protocol.request.settings.access == AccessMode::FullAccess
                         };
                         client.permission(&session, id, allow)?;
+                    } else if (client.v2 && action == "subagent")
+                        || permission_scope(action, permission)
+                            .is_some_and(|scope| self.allowed_for_session(&scope))
+                    {
+                        // A subagent of OpenCode 2 has its parent's rules, so it still
+                        // asks before it changes or runs anything.
+                        client.permission(&session, id, true)?;
                     } else {
                         let ui = format!("opencode-permission-{id}");
+                        let scope = permission_scope(action, permission);
+                        let (title, detail) = permission_card(action, permission);
                         self.approvals.insert(
                             ui.clone(),
                             Pending {
                                 session: session.clone(),
                                 wire: id.into(),
                                 form: None,
+                                scope: scope.clone(),
                             },
                         );
                         events.push(Event::Approval(Approval {
                             id: ui,
-                            title: action.into(),
-                            detail: permission.to_string(),
-                            can_remember: false,
+                            title,
+                            detail,
+                            can_remember: scope.is_some(),
                         }));
                     }
                 }
@@ -498,6 +580,7 @@ impl State {
                             session: session.clone(),
                             wire: id.into(),
                             form,
+                            scope: None,
                         },
                     );
                     if interactive {
@@ -722,11 +805,26 @@ impl State {
             }
         }
     }
+    fn allowed_for_session(&self, scope: &Scope) -> bool {
+        session_rules()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.session)
+            .is_some_and(|rules| rules.contains(scope))
+    }
     pub fn respond(&mut self, client: &Client, control: Control) -> Result<Vec<Event>, String> {
         if matches!(control.decision, Decision::KeepOpen) {
             return Ok(Vec::new());
         }
         if let Some(pending) = self.approvals.remove(&control.id) {
+            if let (Decision::Session, Some(scope)) = (&control.decision, pending.scope) {
+                session_rules()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(self.session.clone())
+                    .or_default()
+                    .push(scope);
+            }
             client.permission(
                 &pending.session,
                 &pending.wire,
@@ -918,4 +1016,33 @@ pub(super) fn error_message(value: &Value) -> String {
         .or_else(|| value["error"]["message"].as_str())
         .unwrap_or("OpenCode session failed.")
         .into()
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_is_a_plain_question_without_wire_data() {
+        let request = json!({"id":"per_1","sessionID":"ses_1","action":"shell","resources":["git status --short"],"save":["git status *"],"source":{"type":"tool","id":"call_1"}});
+        let (title, detail) = permission_card("shell", &request);
+        assert_eq!(title, "Run a command?");
+        assert_eq!(
+            detail,
+            "git status --short\n\nFor this session: git status *"
+        );
+        let old = json!({"id":"per_2","permission":"edit","patterns":["src/a.rs"],"always":["*"]});
+        assert_eq!(
+            permission_card("edit", &old),
+            (
+                "Change a file?".into(),
+                "src/a.rs\n\nFor this session: *".into()
+            )
+        );
+        assert_eq!(
+            permission_card("lsp", &json!({"id":"x"})).1,
+            r#"{"id":"x"}"#
+        );
+        assert!(permission_scope("lsp", &json!({"id":"x"})).is_none());
+    }
 }

@@ -51,8 +51,8 @@ pictures of the app only, no cards, no Pause button.
 
 Each screen size has its own picture:
 
-- **Wide (over 1024 px):** a faint drawing of the app fills the background. A soft light drifts over it and follows the pointer.
-- **Tablet (601 to 1024 px):** the same drawing is a solid window at the bottom, with the hare looking over it.
+- **Wide (over 1024 px):** a plain solid background, no drawing.
+- **Tablet (601 to 1024 px):** a drawing of the app is a solid window at the bottom, with the hare looking over it.
 - **Phone (up to 600 px):** no window. One big hare looks up from the bottom edge.
 - **Phone on its side:** no picture.
 

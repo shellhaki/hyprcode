@@ -143,7 +143,10 @@ fn old_tokens_are_rejected() {
 
 <div class="rest">
   <!-- The owner's video goes here: a <video> with this picture as its poster. -->
-  <figure class="hero"><img src="shots/lanes.webp" width="2200" height="1314" alt="HyprCode with four agents side by side. One asks to run a command, one works through its steps, one has finished, and one is open as a chat."></figure>
+  <figure class="hero">
+    <video id="hero" src="shots/hero.mp4" poster="shots/hero.webp" width="1880" height="1180" muted loop playsinline preload="metadata" aria-label="HyprCode opening and closing its sidebar and terminal without a wait."></video>
+    <button id="hero-play" type="button" aria-label="Play the video"><svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg><svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+  </figure>
 
   <section class="plan" aria-labelledby="plan-title">
     <h2 id="plan-title">What it does,<br>step by step.</h2>

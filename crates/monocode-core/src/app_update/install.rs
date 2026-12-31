@@ -233,9 +233,7 @@ fn install_mac(update: &Update, package: &Path, target: &Path) -> Result<Install
         }
         result?;
     }
-    Ok(Installed::Relaunch(
-        target.join("Contents/MacOS/monocode-gpui"),
-    ))
+    Ok(Installed::Relaunch(target.join("Contents/MacOS/HyprCode")))
 }
 
 #[cfg(test)]
@@ -268,10 +266,10 @@ mod tests {
         let package = temp.path().join("package.tar.gz");
         let stage = temp.path().join("stage");
         fs::create_dir(&stage).unwrap();
-        archive(&package, "HyprCode.app/Contents/MacOS/monocode-gpui", false);
+        archive(&package, "HyprCode.app/Contents/MacOS/HyprCode", false);
         extract_app(&package, &stage).unwrap();
         assert_eq!(
-            fs::read(stage.join("HyprCode.app/Contents/MacOS/monocode-gpui")).unwrap(),
+            fs::read(stage.join("HyprCode.app/Contents/MacOS/HyprCode")).unwrap(),
             b"hello"
         );
         archive(&package, "Another.app/Contents/file", false);

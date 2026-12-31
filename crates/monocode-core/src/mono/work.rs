@@ -165,7 +165,11 @@ pub fn command_action(command: &str) -> Option<String> {
         .rsplit(['/', '\\'])
         .next()?
         .trim_end_matches(".exe");
-    if !matches!(executable, "monocode" | "monocode-gpui") || parts.get(1)? != "app" {
+    if !matches!(
+        executable,
+        "HyprCode" | "hyprcode" | "monocode" | "monocode-gpui"
+    ) || parts.get(1)? != "app"
+    {
         return None;
     }
     for flags in parts[3.min(parts.len())..].chunks(2) {

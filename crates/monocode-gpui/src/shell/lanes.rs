@@ -727,7 +727,7 @@ fn tab_key(at: usize) -> Option<String> {
     (at < 8).then(|| format!("{modifier}{}", at + 1))
 }
 
-fn keycap(key: String) -> gpui::Div {
+pub(super) fn keycap(key: String) -> gpui::Div {
     div()
         .flex_shrink_0()
         .px(px(5.))
@@ -2143,7 +2143,7 @@ pub(super) mod tests {
         assert!(visual.debug_bounds("composer-box").is_none());
         assert!(visual.debug_bounds("offer-codex").is_none());
         assert!(visual.debug_bounds("offer-cursor").is_none());
-        assert!(visual.debug_bounds("add-agent").unwrap().right() <= px(820.));
+        assert!(visual.debug_bounds("offer-claude").is_none());
         window
             .update(visual, |shell, _, cx| {
                 let s = shell.starters().unwrap();
@@ -2219,6 +2219,9 @@ pub(super) mod tests {
             .unwrap();
         visual.run_until_parked();
         visual.simulate_keystrokes("enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         visual.run_until_parked();
         let point = visual.debug_bounds("idea-claude-0").unwrap().center();
         visual.simulate_click(point, Default::default());

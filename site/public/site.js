@@ -187,3 +187,26 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   addEventListener("resize", tick);
   tick();
 }
+
+// The hero video plays only while it is on screen, and never by itself for
+// people who asked for less motion.
+const hero = document.getElementById("hero");
+const heroButton = document.getElementById("hero-play");
+let wanted = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+let visible = false;
+
+function heroChanged() {
+  if (wanted && visible) hero.play().catch(() => {});
+  else hero.pause();
+  hero.parentElement.classList.toggle("paused", !wanted);
+  heroButton.setAttribute("aria-label", wanted ? "Pause the video" : "Play the video");
+}
+heroButton.addEventListener("click", () => {
+  wanted = !wanted;
+  heroChanged();
+});
+new IntersectionObserver(([entry]) => {
+  visible = entry.isIntersecting;
+  heroChanged();
+}, { threshold: 0.25 }).observe(hero);
+heroChanged();

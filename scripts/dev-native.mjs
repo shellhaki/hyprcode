@@ -104,7 +104,7 @@ export async function startDev({
             log("App packaging failed. Fix the error, then type r to retry.");
             continue;
           }
-          executable = join(target, "native-dev", "HyprCode.app", "Contents", "MacOS", "monocode-gpui");
+          executable = join(target, "native-dev", "HyprCode.app", "Contents", "MacOS", "HyprCode");
         }
         if (builtRevision !== revision) continue;
         await stopApp();

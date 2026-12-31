@@ -43,7 +43,7 @@ if (name === 'ditto') {
   else {
     fs.cpSync(args[0], args[1], { recursive: true });
     if (process.env.NATIVE_TEST_SPARSE_DMG_BYTES) {
-      fs.truncateSync(path.join(args[1], 'Contents/MacOS/monocode-gpui'), Number(process.env.NATIVE_TEST_SPARSE_DMG_BYTES));
+      fs.truncateSync(path.join(args[1], 'Contents/MacOS/HyprCode'), Number(process.env.NATIVE_TEST_SPARSE_DMG_BYTES));
     }
   }
 }
