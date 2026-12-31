@@ -41,8 +41,10 @@ On 2026-12-29 the owner rejected the blue page and asked for the look of
 [usemono.dev](https://www.usemono.dev/), MonoCode's site. The blue themes above are for
 the app only; there, Black is the default since the same day. We follow that site's style, not its files: our logo, words, code and drawing are our own.
 
-One screen: the wordmark, one line, the email box, and a moving row of
-agent logos. No other sections, no footer and no Pause button; the owner removed them.
+The first screen: the wordmark, one line, the install command with a Copy button, two quiet links, and a moving row of
+agent logos. Below it, since the owner asked for features on 2026-12-31: Lanes with one large real picture, two smaller
+pictures (answering in a lane, live steps), a plain list of the rest, and one closing line. Real pictures of the app
+only, no icons, no cards, no Pause button.
 
 Each screen size has its own picture:
 
@@ -52,8 +54,6 @@ Each screen size has its own picture:
 - **Phone on its side:** no picture.
 
 The hares' eyes look around, and follow a pointer or finger.
-
-Joining the list: the button slides to the middle, shrinks to a circle and draws a tick, one ring spreads out, and the hares look at it. With less motion, the finished tick just appears. The form does not come back until the page is reloaded.
 
 | Use | Dark | Light |
 | --- | --- | --- |
