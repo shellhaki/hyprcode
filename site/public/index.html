@@ -29,6 +29,10 @@
 <div class="first">
 
 <header>
+  <a class="github" id="github" href="https://github.com/shellhaki/hyprcode" aria-label="HyprCode on GitHub">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <span class="stars" id="stars" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="m8 .9 2.2 4.5 4.9.7-3.5 3.5.8 4.9L8 12.2l-4.4 2.3.8-4.9L.9 6.1l4.9-.7Z"/></svg><span></span></span>
+  </a>
   <button class="mode" id="mode" type="button" hidden>
     <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5a8.8 8.8 0 1 0 10.7 10.7Z" fill="currentColor"/></svg>
@@ -39,12 +43,14 @@
   <h1><span class="unseen">HyprCode</span><span class="wordmark" aria-hidden="true"><svg class="hare" viewBox="44 16 168 224" aria-hidden="true"><path fill="currentColor" d="M44 40a24 24 0 0 1 48 0V100H164V72a24 24 0 0 1 48 0V216a24 24 0 0 1-48 0V204H92V216a24 24 0 0 1-48 0Z"/><g class="eyes"><g class="lids"><rect x="88" y="126" width="20" height="44" rx="10"/><rect x="148" y="126" width="20" height="44" rx="10"/></g></g></svg>yprCode</span></h1>
   <p class="about">A fast coding app for your agents, with lots of features.</p>
 
-  <div class="field">
+  <!-- site.js shows the one for the visitor's system. Without it, Mac and Linux share the command. -->
+  <a class="download" id="download" href="https://github.com/shellhaki/hyprcode/releases/latest/download/HyprCode-Windows-x64.tar.gz" hidden>Download for Windows <span class="beta">beta</span></a>
+  <div class="field" id="field">
     <code id="command" tabindex="0" aria-label="Install command">curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh | sh</code>
     <button id="copy" type="button" hidden>Copy</button>
   </div>
-  <p class="result" id="result" role="status">Paste it in a terminal on a Mac with Apple Silicon, or on Linux.</p>
-  <p class="more"><a href="https://github.com/shellhaki/hyprcode/releases/latest">Windows and release notes</a><a href="https://github.com/shellhaki/hyprcode">Source on GitHub</a></p>
+  <p class="result" id="result" role="status">Paste it in a terminal on a Mac with Apple Silicon.</p>
+  <p class="more"><a id="other" href="#install">Windows and Linux</a></p>
 </main>
 
 <section aria-labelledby="agents-title">
@@ -127,41 +133,51 @@ fn old_tokens_are_rejected() {
 </div>
 
 <div class="rest">
-  <section class="show">
-    <h2>Every agent gets a lane.</h2>
-    <p>The one you talk to is wide. The others stay beside it, show what they do, and tell you when they need you.</p>
-    <img src="shots/lanes.webp" width="2200" height="1314" loading="lazy" alt="HyprCode with four agents side by side. One asks to run a command, one works through its steps, one has finished, and one is open as a chat.">
+  <!-- The owner's video goes here: a <video> with this picture as its poster. -->
+  <figure class="hero"><img src="shots/lanes.webp" width="2200" height="1314" alt="HyprCode with four agents side by side. One asks to run a command, one works through its steps, one has finished, and one is open as a chat."></figure>
+
+  <section class="plan" aria-labelledby="plan-title">
+    <h2 id="plan-title">What it does,<br>step by step.</h2>
+    <ol class="steps">
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Every agent gets a lane</h3><p>Claude Code, Codex, Cursor and more, side by side in one window.</p>
+        <ul>
+          <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h4>Answer in the lane</h4><p>See the exact command, then allow or deny it there.</p></div></li>
+          <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h4>Follow each step</h4><p>Work that runs at the same time branches, just like this list.</p></div></li>
+        </ul>
+      </div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Bring your own plans</h3><p>It drives the agents you already pay for. No extra account.</p></div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Ask on the side</h3><p>Type <code>/btw</code> for a quick question. The agent keeps working.</p></div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Give every agent the same tools</h3><p>Charts, diagrams and files in the chat.</p>
+        <ul>
+          <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h4>Always, Ask or Never</h4><p>You choose for each tool.</p></div></li>
+          <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h4>PDFs beside the chat</h4><p>Read one while you talk about it, on a Mac.</p></div></li>
+        </ul>
+      </div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Keep Git in sight</h3><p>Changes, branches and worktrees, so agents do not trip over each other.</p>
+        <ul>
+          <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h4>Checks on your pull request</h4><p>See what passed and what failed without leaving.</p></div></li>
+        </ul>
+      </div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Stay in one window</h3><p>A terminal, your files and your notes, right beside the chat.</p>
+        <ul>
+          <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h4>A browser beside the chat</h4><p>Type a port and see your page, on a Mac.</p></div></li>
+        </ul>
+      </div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Start work while you sleep</h3><p>Schedule a chat, such as a check every morning.</p></div></li>
+      <li><svg class="node" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.6" pathLength="1"/></svg><div><h3>Make it yours</h3><p>Black, Clear Blue, Grey, Red, Purple, White, or any colour you pick.</p></div></li>
+    </ol>
   </section>
 
-  <div class="pair">
-    <section class="show">
-      <h2>Answer without switching.</h2>
-      <p>See the exact command, then allow or deny it right in the lane.</p>
-      <img src="shots/ask.webp" width="936" height="560" loading="lazy" alt="A lane asking to run a command, with Allow and Deny buttons, beside a lane that is working.">
-    </section>
-    <section class="show">
-      <h2>Follow every step.</h2>
-      <p>The steps stay in sight, with a branch for each one that runs at the same time.</p>
-      <img src="shots/steps.webp" width="1520" height="600" loading="lazy" alt="A list of steps above the message box. One is done, two run at the same time, one waits.">
-    </section>
-  </div>
-
-  <section class="also" aria-labelledby="also-title">
-    <h2 id="also-title">And the rest of the desk.</h2>
+  <section class="install" id="install" aria-labelledby="install-title">
+    <h2 id="install-title">Install it.</h2>
     <dl>
-      <div><dt>Your own plans</dt><dd>It drives the agents you already have and pay for. No extra account.</dd></div>
-      <div><dt>Native and quick</dt><dd>Written in Rust. It draws its own window and does not run in a web page.</dd></div>
-      <div><dt>Side questions</dt><dd>Type <code>/btw</code> to ask something while the agent keeps working.</dd></div>
-      <div><dt>Shared tools</dt><dd>Charts, diagrams and files in the chat. Choose Always, Ask or Never for each.</dd></div>
-      <div><dt>Glass themes</dt><dd>Black, Clear Blue, Grey, Red, Purple, White, or any colour you pick.</dd></div>
-      <div><dt>Git built in</dt><dd>Changes, branches and worktrees, so agents do not trip over each other.</dd></div>
-      <!-- more -->
-      <div><dt>Terminal and files</dt><dd>Both open beside the chat, in the same window.</dd></div>
-      <div><dt>Scheduled tasks</dt><dd>Start a chat at a set time, such as a check every morning.</dd></div>
+      <div><dt>Mac<small>Apple Silicon</small></dt><dd><p>Paste this in a terminal.</p><code tabindex="0">curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh | sh</code></dd></div>
+      <div><dt>Linux <span class="beta">beta</span><small>x64</small></dt><dd><p>Paste this in a terminal, or <a href="https://github.com/shellhaki/hyprcode/releases/latest/download/HyprCode-Linux-x64.tar.gz">download HyprCode for Linux</a>.</p><code tabindex="0">curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh | sh</code></dd></div>
+      <div><dt>Windows <span class="beta">beta</span><small>x64</small></dt><dd><p><a href="https://github.com/shellhaki/hyprcode/releases/latest/download/HyprCode-Windows-x64.tar.gz">Download HyprCode for Windows</a>, unpack it, then open <b>HyprCode.exe</b>. Windows may warn you, because the app is not signed yet.</p></dd></div>
     </dl>
+    <p class="end">Beta means it builds, but we have not tried it on that system yet. <a href="https://github.com/shellhaki/hyprcode/releases/latest">Release notes</a></p>
   </section>
-
-  <p class="end">Free and open source. An early version, so keep your work in Git. <a href="https://github.com/shellhaki/hyprcode">See the code</a></p>
 </div>
+
 </body>
 </html>

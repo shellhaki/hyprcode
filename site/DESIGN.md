@@ -41,10 +41,13 @@ On 2026-12-29 the owner rejected the blue page and asked for the look of
 [usemono.dev](https://www.usemono.dev/), MonoCode's site. The blue themes above are for
 the app only; there, Black is the default since the same day. We follow that site's style, not its files: our logo, words, code and drawing are our own.
 
-The first screen: the wordmark, one line, the install command with a Copy button, two quiet links, and a moving row of
-agent logos. Below it, since the owner asked for features on 2026-12-31: Lanes with one large real picture, two smaller
-pictures (answering in a lane, live steps), a plain list of the rest, and one closing line. Real pictures of the app
-only, no icons, no cards, no Pause button.
+The first screen: the wordmark, one line, and the way to install that fits the visitor's system (the command with a Copy
+button on Mac and Linux, a download button on Windows, marked beta). The background is one solid colour. Top right: the
+GitHub mark with the star count, then the light and dark button.
+
+Below it: one large picture, later the owner's video; the features as one list of steps, drawn like the steps in the
+app, which tick off as you scroll; and Install, with a row for each system. Linux and Windows are marked beta. Real
+pictures of the app only, no cards, no Pause button.
 
 Each screen size has its own picture:
 
