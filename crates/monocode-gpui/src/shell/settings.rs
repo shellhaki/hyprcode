@@ -301,6 +301,7 @@ impl Shell {
     }
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
+        self.probe_starters(cx);
         self.settings_events = None;
         self.settings_overlay_watch = None;
         // A code nobody can see should not stay usable.

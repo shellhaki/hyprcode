@@ -255,7 +255,11 @@ impl Shell {
             )];
         }
         let lanes = self.lanes_shown();
-        let card = self.workspace_content(right_shown, right_width, full, window, cx);
+        let card = if let Some(input) = self.starter_input(cx) {
+            self.starter_body(input, cx)
+        } else {
+            self.workspace_content(right_shown, right_width, full, window, cx)
+        };
         let card = if lanes {
             div()
                 .flex_1()

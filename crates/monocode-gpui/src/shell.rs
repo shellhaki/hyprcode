@@ -1333,7 +1333,7 @@ impl Shell {
         this.apply_preferences(cx);
         this.poll_reminders(cx);
         this.initialize_automations(cx);
-        if this.workspace.active.is_none() {
+        if this.workspace.active.is_none() && !this.offer_lanes(cx) {
             cx.spawn(async move |this, cx| {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.ensure_project_session(window, cx);
@@ -4220,7 +4220,9 @@ impl Shell {
             review.update(cx, |r, cx| r.focus_active(window, cx));
             return;
         }
-        if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
+        if let Some(input) = self.starter_input(cx) {
+            window.focus(&input.focus_handle(cx), cx);
+        } else if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
             let focus = view.read(cx).input.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         } else {
@@ -4461,7 +4463,9 @@ impl Shell {
         {
             return;
         }
-        if let Some(view) = self
+        if let Some(input) = self.starter_input(cx) {
+            window.focus(&input.focus_handle(cx), cx);
+        } else if let Some(view) = self
             .workspace
             .active
             .and_then(|pane| self.sessions.get(&self.workspace.session_for_pane(pane)))
@@ -4559,7 +4563,7 @@ impl Shell {
         cx.notify();
     }
     fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.active.is_some() || self.mono_active(cx) {
+        if self.workspace.active.is_some() || self.mono_active(cx) || self.offer_lanes(cx) {
             return;
         }
         if let Some(id) = self.order.iter().copied().find(|id| {
@@ -4626,16 +4630,17 @@ impl Shell {
         only_if_empty: bool,
         cx: &mut Context<Self>,
     ) {
-        self.create_session_target(choice, only_if_empty, None, cx);
+        self.create_session_target(choice, only_if_empty, None, None, cx);
     }
     fn create_in_folder(&mut self, folder: String, cx: &mut Context<Self>) {
-        self.create_session_target(self.default_choice(), false, Some(folder), cx);
+        self.create_session_target(self.default_choice(), false, Some(folder), None, cx);
     }
     fn create_session_target(
         &mut self,
         choice: new_chat_choice::NewChatChoice,
         only_if_empty: bool,
         folder: Option<String>,
+        starter: Option<lanes::Submission>,
         cx: &mut Context<Self>,
     ) {
         let store = self.store.clone();
@@ -4650,11 +4655,24 @@ impl Shell {
             return;
         }
         let navigation_revision = self.navigation_revision;
+        let kind = choice.kind;
+        let draft = starter
+            .as_ref()
+            .map(|s| s.draft.read(cx).starter_settings());
         let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx);
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();
             let worktree_cwd = copy.as_ref().map(|f| f.path.clone());
-            async move { defaults.create(&*locked(&store)?, &cwd, worktree_cwd) }
+            async move {
+                let store = locked(&store)?;
+                let Some(mut settings) = draft else {
+                    return defaults.create(&store, &cwd, worktree_cwd);
+                };
+                let summary = store.create(kind.id(), &cwd)?;
+                settings.worktree_cwd = worktree_cwd;
+                store.save_agent_settings(summary.id, &settings)?;
+                Ok((summary, settings))
+            }
         });
         let previous = self.new_tab_task.take();
         self.new_tab_task = Some(cx.spawn(async move |this, cx| {
@@ -4679,10 +4697,12 @@ impl Shell {
                                 store.save_groups(&project, &groups)
                             });
                         }
-                        if let Some(view) = this.sessions.get(&id) {
+                        this.seed_worktree(id, copy.as_ref(), cx);
+                        if let Some(submission) = starter {
+                            this.start_lane(submission, id, settings, cx);
+                        } else if let Some(view) = this.sessions.get(&id) {
                             view.update(cx, |view, cx| view.seed_new_settings(settings, cx));
                         }
-                        this.seed_worktree(id, copy.as_ref(), cx);
                         // A pending blank belongs to the copy that requested it;
                         // navigation to another copy must never redirect that request.
                         if this.workspace.project != cwd
@@ -4706,6 +4726,9 @@ impl Shell {
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {
+                        if let Some(submission) = starter {
+                            submission.unlock(this, cx);
+                        }
                         this.error = Some(error);
                         cx.notify();
                     }
@@ -6810,6 +6833,9 @@ impl Shell {
         self.close_title_tabs(&tabs, Some(active), window, cx);
     }
     fn activate_tab(&mut self, slot: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activate_starter_slot(slot, window, cx) {
+            return;
+        }
         let tabs = self.visible_tabs(cx);
         let index = if slot < 0 {
             tabs.len().saturating_sub(1)
@@ -8984,7 +9010,7 @@ impl Render for Shell {
                 if this.dock_focused(window, cx).is_some() {
                     this.new_terminal(window, cx);
                 } else {
-                    this.new_chat(cx);
+                    this.new_starter(window, cx);
                 }
             }))
             .on_action(
@@ -11079,17 +11105,7 @@ mod tests {
 
     #[gpui::test]
     fn fresh_lanes_offer_project_and_chat_controls(cx: &mut TestAppContext) {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| {
-                    Shell::new(Arc::new(Mutex::new(store)), vec![], String::new(), None, cx)
-                })
-            })
-            .unwrap()
-        });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
+        let window = lanes::tests::fresh(cx, "/missing/lanes", vec![Kind::Codex]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         for control in [
             "lanes",

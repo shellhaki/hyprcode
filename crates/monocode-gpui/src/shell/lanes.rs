@@ -76,13 +76,363 @@ impl Look {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Lane {
+    Tab(TitleTab),
+    Offer(Kind),
+    Add,
+}
+
+struct Starters {
+    project: String,
+    order: Vec<Lane>,
+    selected: Kind,
+    draft: Entity<Conversation>,
+    checking: bool,
+    input: Entity<input::Input>,
+    sending: bool,
+    focus: HashMap<Kind, FocusHandle>,
+}
+
+pub(super) struct Submission {
+    pub(super) draft: Entity<Conversation>,
+    input: Entity<input::Input>,
+    kind: Kind,
+}
+
+impl Submission {
+    pub(super) fn unlock(&self, shell: &mut Shell, cx: &mut Context<Shell>) {
+        if let Some(s) = &mut shell.lanes.starters
+            && s.input == self.input
+        {
+            s.sending = false;
+        }
+        self.input.update(cx, |input, cx| {
+            input.set_read_only(false);
+            cx.notify();
+        });
+    }
+}
+
+const IDEAS: [&str; 3] = [
+    "Explain how this project works",
+    "Find and fix a failing test",
+    "Review my latest changes",
+];
+
+impl Starters {
+    fn can_fill(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        !self.sending && input.content.is_empty() && !input.is_composing()
+    }
+
+    fn offers(&self) -> impl Iterator<Item = Kind> + '_ {
+        self.order.iter().filter_map(|lane| match lane {
+            Lane::Offer(kind) => Some(*kind),
+            _ => None,
+        })
+    }
+
+    fn detect(&mut self, installed: Vec<Kind>, cx: &mut Context<Shell>) {
+        self.checking = false;
+        self.order.retain(|l| match l {
+            Lane::Tab(_) => true,
+            Lane::Offer(k) => installed.contains(k),
+            Lane::Add => false,
+        });
+        let preferred = installed.contains(&self.selected).then_some(self.selected);
+        for kind in preferred.into_iter().chain(installed.iter().copied()) {
+            if self.order.len() < 3 && !self.order.contains(&Lane::Offer(kind)) {
+                self.order.push(Lane::Offer(kind));
+            }
+        }
+        if self.order.len() < 3 {
+            self.order.push(Lane::Add);
+        }
+        self.draft
+            .update(cx, |draft, _| draft.starter_agents = Some(installed));
+        let next = preferred.or_else(|| self.offers().next());
+        if let Some(kind) = next {
+            self.select(kind, cx);
+        }
+        cx.notify();
+    }
+
+    fn select(&mut self, kind: Kind, cx: &mut Context<Shell>) {
+        self.selected = kind;
+        self.draft.update(cx, |draft, cx| {
+            if draft.summary.provider != kind.id() {
+                let model = cx
+                    .try_global::<crate::settings::Preferences>()
+                    .and_then(|p| {
+                        new_chat_choice::NewChatChoice::explicit(p, &self.project, kind).model
+                    });
+                draft.apply_model_pick(&crate::pickers::ModelPicked(kind, model), cx);
+            }
+        });
+        self.input
+            .update(cx, |input, cx| input.mono_composer(kind.label(), cx));
+    }
+}
+
+impl Shell {
+    pub(super) fn offer_lanes(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.starters().is_some() {
+            return true;
+        }
+        if !self.workspace.lanes_layout
+            || self
+                .session_summaries
+                .values()
+                .any(|s| s.cwd == self.workspace.project)
+        {
+            return false;
+        }
+        let project = self.workspace.project.clone();
+        if let Some(s) = &mut self.lanes.starters
+            && s.project.is_empty()
+        {
+            s.draft
+                .update(cx, |draft, _| draft.summary.cwd = project.clone());
+            s.project = project;
+            return true;
+        }
+        let choice = self.default_choice();
+        let default = choice.kind;
+        let summary = Session {
+            id: 0,
+            title: String::new(),
+            provider: default.id().into(),
+            cwd: project.clone(),
+            provider_id: None,
+            has_messages: false,
+            updated_at: 0,
+            archived: false,
+            pinned: false,
+            work_item: None,
+        };
+        let draft =
+            cx.new(|cx| Conversation::starter(summary, choice.model, self.store.clone(), cx));
+        let input = draft.read(cx).input.clone();
+        cx.subscribe(
+            &draft,
+            |this, draft, _: &crate::conversation::StarterSend, cx| {
+                if this.starters().is_some_and(|s| s.draft == draft) {
+                    this.send_starter(cx)
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(&draft, |this, draft, _: &SessionChanged, cx| {
+            if let Some(s) = &mut this.lanes.starters
+                && s.draft == draft
+            {
+                let kind = Kind::from_id(&draft.read(cx).summary.provider);
+                if kind != s.selected
+                    && let Some(at) = s.order.iter().position(|l| *l == Lane::Offer(s.selected))
+                {
+                    if let Some(other) = s.order.iter().position(|l| *l == Lane::Offer(kind)) {
+                        s.order.swap(at, other);
+                    } else {
+                        s.order[at] = Lane::Offer(kind);
+                    }
+                    s.select(kind, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        let mut starters = Starters {
+            project,
+            order: vec![],
+            selected: default,
+            checking: true,
+            draft,
+            input: input.clone(),
+            sending: false,
+            focus: Kind::ALL
+                .into_iter()
+                .map(|k| (k, cx.focus_handle()))
+                .collect(),
+        };
+        starters.select(default, cx);
+        self.lanes.starters = Some(starters);
+        self.probe_starters(cx);
+        true
+    }
+
+    pub(super) fn probe_starters(&self, cx: &mut Context<Self>) {
+        if !cfg!(test)
+            && let Some(s) = self.starters()
+        {
+            let input = s.input.clone();
+            let probe = cx.background_executor().spawn(async {
+                Kind::ALL
+                    .into_iter()
+                    .filter(|kind| {
+                        monocode_core::provider::resolve(*kind).is_some_and(|path| path.is_file())
+                    })
+                    .collect()
+            });
+            cx.spawn(async move |this, cx| {
+                let installed = probe.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(s) = &mut this.lanes.starters
+                        && s.input == input
+                    {
+                        s.detect(installed, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn starters(&self) -> Option<&Starters> {
+        self.lanes
+            .starters
+            .as_ref()
+            .filter(|s| self.lanes_shown() && s.project == self.workspace.project)
+    }
+
+    pub(super) fn starter_input(&self, cx: &App) -> Option<Entity<input::Input>> {
+        let s = self.starters()?;
+        self.active_title_tab(cx).is_none().then(|| s.input.clone())
+    }
+
+    fn send_starter(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.starter_input(cx) else {
+            return;
+        };
+        let s = self.lanes.starters.as_mut().unwrap();
+        let kind = s.selected;
+        if self.workspace.project.is_empty()
+            || s.sending
+            || !s.order.contains(&Lane::Offer(kind))
+            || !s.draft.read(cx).starter_ready(cx)
+        {
+            return;
+        }
+        s.sending = true;
+        input.update(cx, |input, _| input.set_read_only(true));
+        let draft = s.draft.clone();
+        self.create_session_target(
+            self.explicit_choice(kind),
+            false,
+            None,
+            Some(Submission { input, kind, draft }),
+            cx,
+        );
+    }
+
+    pub(super) fn start_lane(
+        &mut self,
+        submission: Submission,
+        id: i64,
+        settings: monocode_core::agent::Settings,
+        cx: &mut Context<Self>,
+    ) {
+        submission.draft.update(cx, |draft, cx| {
+            draft.submit_starter(&self.sessions[&id], settings, cx);
+        });
+        submission.unlock(self, cx);
+        submission
+            .input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        if let Some(s) = &mut self.lanes.starters
+            && s.input == submission.input
+        {
+            if let Some(slot) = s
+                .order
+                .iter_mut()
+                .find(|l| **l == Lane::Offer(submission.kind))
+            {
+                *slot = Lane::Tab(TitleTab::Session(id));
+            }
+            let next = s.offers().next();
+            if let Some(kind) = next {
+                s.select(kind, cx);
+            } else {
+                self.lanes.starters = None;
+            }
+        }
+    }
+
+    fn step_starter(
+        &self,
+        kind: Kind,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.starters() else { return };
+        let offers: Vec<_> = s.offers().collect();
+        let Some(i) = offers.iter().position(|k| *k == kind) else {
+            return;
+        };
+        let next = match event.keystroke.key.as_str() {
+            "left" | "up" => (i + offers.len() - 1) % offers.len(),
+            "right" | "down" => (i + 1) % offers.len(),
+            _ => return,
+        };
+        window.focus(&s.focus[&offers[next]], cx);
+        cx.stop_propagation();
+    }
+
+    pub(super) fn new_starter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.starter_input(cx).is_some() {
+            if self.workspace.project.is_empty() {
+                self.open_project(cx);
+            } else {
+                self.focus_active(window, cx);
+            }
+        } else {
+            self.new_chat(cx);
+        }
+    }
+
+    fn choose_starter(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.lanes.starters
+            && !s.sending
+        {
+            s.select(kind, cx);
+            self.workspace.active = None;
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn activate_starter_slot(
+        &mut self,
+        slot: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(s) = self.starters() else {
+            return false;
+        };
+        let Some(lane) = s.order.get(slot as usize).cloned() else {
+            return false;
+        };
+        match lane {
+            Lane::Offer(kind) => self.choose_starter(kind, window, cx),
+            Lane::Add => self.open_settings(crate::settings::Section::Providers, window, cx),
+            Lane::Tab(tab) => self.open_title_tab(&tab, window, cx),
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Lanes {
+    starters: Option<Starters>,
+    row: Vec<Lane>,
     shown: Vec<TitleTab>,
-    open: Option<TitleTab>,
+    open: Option<Lane>,
     /// Lane widths on the last frame, and when the current move began.
-    drawn: HashMap<TitleTab, f32>,
-    from: HashMap<TitleTab, f32>,
+    drawn: HashMap<Lane, f32>,
+    from: HashMap<Lane, f32>,
     slide: Option<PaneSlide>,
     looks: HashMap<i64, Look>,
     /// What each working agent did last, oldest first.
@@ -342,6 +692,34 @@ impl Look {
     }
 }
 
+fn strip_surface(id: (&'static str, usize)) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .cursor_pointer()
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(content(0.08))
+        .bg(inset_pane_fill())
+        .hover(|s| s.border_color(content(0.24)))
+}
+
+fn strip_frame(width: f32, strip: gpui::Stateful<gpui::Div>) -> AnyElement {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(width))
+        .h_full()
+        .overflow_hidden()
+        .child(card_corner_mask(true))
+        .child(strip)
+        .child(card_corner_mask(false))
+        .into_any_element()
+}
+
 /// Makes a control reachable with Tab and shows where the focus is.
 fn focusable(control: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     control
@@ -552,7 +930,11 @@ impl Shell {
             return;
         }
         self.workspace.lanes_layout = on;
+        let empty = self.lanes.starters.is_some() && self.workspace.active.is_none();
         self.lanes = Lanes::default();
+        if empty && !on {
+            self.create_session(self.default_choice(), true, cx);
+        }
         if on {
             self.workspace.classic_layout = false;
         }
@@ -648,6 +1030,251 @@ impl Shell {
         (Look::quiet(title), String::new())
     }
 
+    fn starter_heading(&self, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
+        let s = self.starters().unwrap();
+        let at = s
+            .order
+            .iter()
+            .position(|l| *l == Lane::Offer(kind))
+            .unwrap();
+        let name = kind.label();
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(6.))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(HEADER))
+                    .gap(px(4.))
+                    .child(
+                        focusable(div().id(kind.id()))
+                            .track_focus(&s.focus[&kind])
+                            .role(Role::Button)
+                            .aria_label(format!("Open {name} lane"))
+                            .cursor_pointer()
+                            .rounded_md()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(provider_icon(kind.id(), 16.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name),
+                            )
+                            .on_key_down(cx.listener(move |this, event, window, cx| {
+                                this.step_starter(kind, event, window, cx)
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.choose_starter(kind, window, cx);
+                            })),
+                    )
+                    .children(tab_key(at).map(keycap))
+                    .when(s.selected != kind || self.workspace.active.is_some(), |d| {
+                        d.child(
+                            focusable(icon_button("close-offer", "Close", "x"))
+                                .aria_label(format!("Close {name} lane"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(s) = &mut this.lanes.starters
+                                        && !s.sending
+                                    {
+                                        s.order.retain(|l| *l != Lane::Offer(kind));
+                                        let next = s.offers().next();
+                                        if let Some(next) = next {
+                                            if s.selected == kind {
+                                                s.select(next, cx);
+                                            }
+                                        } else {
+                                            this.lanes.starters = None;
+                                        }
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            )
+    }
+
+    fn ideas(&self, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
+        let s = self.starters().unwrap();
+        let enabled = s.can_fill(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .w_full()
+            .max_w(px(640.))
+            .children(IDEAS.into_iter().enumerate().map(|(i, idea)| {
+                div()
+                    .id(("starter-idea", kind as usize * IDEAS.len() + i))
+                    .debug_selector(move || format!("idea-{}-{i}", kind.id()))
+                    .role(Role::Button)
+                    .aria_label(format!("{}: {idea}", kind.label()))
+                    .rounded_md()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(if enabled { 0.85 } else { 0.48 }))
+                    .bg(content(0.04))
+                    .when(!enabled, |d| {
+                        d.aria_description("Unavailable while editing a message")
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                    })
+                    .when(enabled, |d| {
+                        focusable(d)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(content(0.10)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(s) = this.starters()
+                                    && s.can_fill(cx)
+                                {
+                                    s.input
+                                        .update(cx, |input, cx| input.set_text(idea.into(), cx));
+                                    this.choose_starter(kind, window, cx);
+                                }
+                            }))
+                    })
+                    .child(idea)
+            }))
+    }
+
+    fn add_agent(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        focusable(div().id("add-agent"))
+            .debug_selector(|| "add-agent".into())
+            .role(Role::Button)
+            .aria_label("Add an agent")
+            .cursor_pointer()
+            .rounded_md()
+            .p(px(10.))
+            .text_size(px(13.))
+            .text_color(content(1.))
+            .hover(|d| d.bg(content(0.08)))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(icon("plus", 14.))
+            .child("Add an agent")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings(crate::settings::Section::Providers, window, cx)
+            }))
+    }
+
+    fn starter_strip(
+        &self,
+        kind: Kind,
+        width: f32,
+        full: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let strip = strip_surface(("offer", kind as usize))
+            .debug_selector(move || format!("offer-{}", kind.id()))
+            .aria_label(kind.label())
+            .on_click(cx.listener(move |this, _, window, cx| this.choose_starter(kind, window, cx)))
+            .child(
+                self.starter_heading(kind, cx)
+                    .w(px(full - 2.))
+                    .when(!self.workspace.project.is_empty(), |d| {
+                        d.child(self.ideas(kind, cx))
+                    }),
+            );
+        strip_frame(width, strip)
+    }
+
+    pub(super) fn starter_body(
+        &self,
+        input: Entity<input::Input>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let s = self.starters().unwrap();
+        let kind = s.selected;
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .px(px(12.))
+            .gap(px(14.));
+        if s.checking {
+            return body.child("Checking for agents…");
+        }
+        if s.offers().next().is_none() {
+            return body
+                .child("Install an agent in Settings to start a chat.")
+                .child(self.add_agent(cx).track_focus(&input.focus_handle(cx)));
+        }
+        let project = &self.workspace.project;
+        let title = if project.is_empty() {
+            "Open a project to start".to_owned()
+        } else {
+            format!(
+                "What should we work on in {}?",
+                self.appearance(project).label(project)
+            )
+        };
+        let body = body.child(
+            div()
+                .id("starter-title")
+                .debug_selector(|| "starter-title".into())
+                .role(Role::Heading)
+                .aria_label(title.clone())
+                .w_full()
+                .max_w(px(640.))
+                .text_size(px(18.))
+                .line_height(px(26.))
+                .text_color(content(1.))
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(title),
+        );
+        if project.is_empty() {
+            return body.child(
+                div().w_full().max_w(px(640.)).flex().child(
+                    focusable(crate::settings::widgets::primary_button(
+                        "open-first-project",
+                        "Open a project",
+                        false,
+                    ))
+                    .track_focus(&input.focus_handle(cx))
+                    .debug_selector(|| "open-first-project".into())
+                    .child("Open a project")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+                ),
+            );
+        }
+        body.child(
+            div()
+                .id("starter-composer")
+                .w_full()
+                .max_w(px(640.))
+                .capture_key_down(cx.listener(move |this, event, window, cx| {
+                    if input.focus_handle(cx).is_focused(window)
+                        && input.read(cx).content.is_empty()
+                        && !input.read(cx).is_composing()
+                    {
+                        this.step_starter(kind, event, window, cx);
+                    }
+                }))
+                .child(s.draft.clone()),
+        )
+        .child(self.ideas(kind, cx))
+    }
+
     /// Puts the open lane, `body`, between the strips of the other agents.
     pub(super) fn lanes_row(
         &mut self,
@@ -665,7 +1292,41 @@ impl Shell {
                 (tab, status)
             })
             .collect();
-        let room = strips_that_fit(width - self.right_drawn);
+        if let Some(s) = &mut self.lanes.starters
+            && s.project == self.workspace.project
+        {
+            s.order.retain(|lane| match lane {
+                Lane::Offer(_) | Lane::Add => true,
+                Lane::Tab(tab) => tabs.iter().any(|(t, _)| t == tab),
+            });
+        }
+        let starters = self.starters();
+        let offers: Vec<_> = starters
+            .into_iter()
+            .flat_map(|s| {
+                s.order
+                    .iter()
+                    .filter(|l| !matches!(l, Lane::Tab(_)))
+                    .cloned()
+            })
+            .collect();
+        let order = starters.map(|s| s.order.clone()).unwrap_or_default();
+        let selected = starters.and_then(|s| {
+            if s.checking {
+                None
+            } else if s.offers().next().is_none() {
+                Some(Lane::Add)
+            } else {
+                Some(Lane::Offer(s.selected))
+            }
+        });
+        let room = if offers.is_empty() {
+            strips_that_fit(width - self.right_drawn)
+        } else {
+            tabs.len()
+                .saturating_sub(usize::from(open.is_some()))
+                .min(3 - offers.len())
+        };
         let mut strips = pick_strips(&tabs, open.as_ref(), &self.lanes.shown, room);
         let mut shown: Vec<_> = tabs
             .iter()
@@ -677,8 +1338,14 @@ impl Shell {
         let recent = self.recent_chats(&tabs, room - strips.len(), cx);
         strips.extend(recent.iter().cloned());
         shown.extend(recent);
-        if shown != self.lanes.shown || open != self.lanes.open {
-            let first = self.lanes.shown.is_empty();
+        let open = open.map(Lane::Tab).or(selected);
+        let mut row: Vec<_> = shown.iter().cloned().map(Lane::Tab).chain(offers).collect();
+        if !order.is_empty() {
+            row.sort_by_key(|lane| order.iter().position(|l| l == lane).unwrap_or(usize::MAX));
+        }
+        if row != self.lanes.row || open != self.lanes.open {
+            let first = self.lanes.row.is_empty();
+            self.lanes.row = row.clone();
             self.lanes.from = std::mem::take(&mut self.lanes.drawn);
             self.lanes.slide = (!first && !cx.reduce_motion())
                 .then(|| PaneSlide::new(0., 1., (width - STRIP_MIN).max(STRIP_MIN)));
@@ -695,6 +1362,9 @@ impl Shell {
             self.lanes.open = open.clone();
         }
         let mut progress = 1.;
+        if cx.reduce_motion() {
+            self.lanes.slide = None;
+        }
         if let Some(slide) = &self.lanes.slide {
             let (value, done) = slide.at(Instant::now());
             progress = value;
@@ -704,12 +1374,17 @@ impl Shell {
                 window.request_animation_frame();
             }
         }
-        let strip = strip_width(width - self.right_drawn, strips.len());
-        let open_width = width - strips.len() as f32 * (strip + GAP);
+        let count = row.len().saturating_sub(usize::from(open.is_some()));
+        let strip = if order.is_empty() {
+            strip_width(width - self.right_drawn, count)
+        } else {
+            (width * 0.26).min(STRIP_MAX)
+        };
+        let open_width = width - count as f32 * (strip + GAP);
         let moving = self.lanes.slide.is_some();
         let mut body = Some(body.into_any_element());
         let mut lanes = Vec::new();
-        for tab in &shown {
+        for tab in &row {
             if Some(tab) == open.as_ref() {
                 // The chat keeps its final width while the lane grows, so its
                 // text does not wrap again on every frame.
@@ -734,8 +1409,20 @@ impl Shell {
             let from = self.lanes.from.get(tab).copied().unwrap_or(0.);
             let drawn = from + (strip - from) * progress;
             self.lanes.drawn.insert(tab.clone(), drawn);
-            let at = tabs.iter().position(|(t, _)| t == tab);
-            lanes.push(self.lane_strip(tab, at, drawn, strip, cx));
+            lanes.push(match tab {
+                Lane::Add => strip_frame(
+                    drawn,
+                    strip_surface(("add-agent-lane", 0)).child(self.add_agent(cx)),
+                ),
+                Lane::Offer(kind) => self.starter_strip(*kind, drawn, strip, cx),
+                Lane::Tab(real) => {
+                    let at = order
+                        .iter()
+                        .position(|l| l == tab)
+                        .or_else(|| tabs.iter().position(|(t, _)| t == real));
+                    self.lane_strip(real, at, drawn, strip, cx)
+                }
+            });
         }
         // A view without a tab, such as a chat that is still opening.
         lanes.extend(body.take().map(|body| {
@@ -748,7 +1435,11 @@ impl Shell {
                 .into_any_element()
         }));
         if let Some(open) = open {
-            let strips: f32 = strips.iter().filter_map(|t| self.lanes.drawn.get(t)).sum();
+            let strips: f32 = row
+                .iter()
+                .filter(|t| **t != open)
+                .filter_map(|t| self.lanes.drawn.get(t))
+                .sum();
             self.lanes.drawn.insert(open, (width - strips).max(0.));
         }
         div()
@@ -939,25 +1630,13 @@ impl Shell {
                     })
                     .children(at.and_then(tab_key).map(|key| keycap(key).ml_auto())),
             );
-        let strip = div()
-            .id(("lane", key))
+        let strip = strip_surface(("lane", key))
             .debug_selector(move || format!("lane-{key}"))
             .group("lane")
-            .role(Role::Group)
             .aria_label(format!("{}. {state}", look.title))
-            .cursor_pointer()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(if look.status == Status::Waiting {
-                tone.opacity(0.6)
-            } else {
-                content(0.08)
+            .when(look.status == Status::Waiting, |s| {
+                s.border_color(tone.opacity(0.6))
             })
-            .bg(inset_pane_fill())
-            .hover(|s| s.border_color(content(0.24)))
             .on_click(from_strip)
             .when(look.status == Status::Working, |d| {
                 d.child(working_edge(key))
@@ -975,16 +1654,7 @@ impl Shell {
                     .child(body)
                     .child(footer),
             );
-        div()
-            .relative()
-            .flex_shrink_0()
-            .w(px(width))
-            .h_full()
-            .overflow_hidden()
-            .child(card_corner_mask(true))
-            .child(strip)
-            .child(card_corner_mask(false))
-            .into_any_element()
+        strip_frame(width, strip)
     }
 
     /// What the agent wants to do. It can be answered here only when all of it
@@ -1082,6 +1752,14 @@ impl Shell {
 
     /// Names the open lane, now that no tab does.
     pub(super) fn lane_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(s) = self.starters()
+            && self.active_title_tab(cx).is_none()
+        {
+            return s
+                .offers()
+                .next()
+                .map(|_| self.starter_heading(s.selected, cx).into_any_element());
+        }
         let tab = self.active_title_tab(cx)?;
         let (mut look, mut provider) = self.tab_look(&tab, cx);
         // Each pane of a split names itself, so the lane only counts them.
@@ -1092,7 +1770,10 @@ impl Shell {
             look = Look::quiet(format!("{panes} panes"));
             provider = String::new();
         }
-        let at = self.visible_tabs(cx).iter().position(|t| *t == tab);
+        let at = self
+            .starters()
+            .and_then(|s| s.order.iter().position(|l| *l == Lane::Tab(tab.clone())))
+            .or_else(|| self.visible_tabs(cx).iter().position(|t| *t == tab));
         Some(
             div()
                 .debug_selector(|| "lane-header".into())
@@ -1222,7 +1903,7 @@ impl Shell {
                     .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
                     .child(icon("plus", 14.).text_color(content(0.75)))
                     .child("New")
-                    .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.new_starter(window, cx))),
             )
             .into_any_element()
     }
@@ -1447,8 +2128,320 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(in crate::shell) fn fresh(
+        cx: &mut gpui::TestAppContext,
+        cwd: &str,
+        installed: Vec<Kind>,
+    ) -> gpui::WindowHandle<Shell> {
+        let store = monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let window = cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            input::bind(cx);
+            bind_keys(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut shell =
+                        Shell::new(Arc::new(Mutex::new(store)), vec![], cwd.into(), None, cx);
+                    shell.lanes.starters.as_mut().unwrap().detect(installed, cx);
+                    shell
+                })
+            })
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+    }
+
+    #[gpui::test]
+    fn no_project_has_a_picker_and_no_saved_chat(cx: &mut gpui::TestAppContext) {
+        let window = fresh(cx, "", vec![Kind::Claude]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(820.), px(520.)));
+        visual.run_until_parked();
+        let picker = visual.debug_bounds("open-first-project").unwrap();
+        assert!(visual.debug_bounds("starter-title").unwrap().bottom() <= picker.top());
+        assert!(visual.debug_bounds("composer-box").is_none());
+        assert!(visual.debug_bounds("offer-codex").is_none());
+        assert!(visual.debug_bounds("offer-cursor").is_none());
+        assert!(visual.debug_bounds("add-agent").unwrap().right() <= px(820.));
+        window
+            .update(visual, |shell, _, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.selected, Kind::Claude);
+                s.input.update(cx, |i, cx| i.set_text("hello".into(), cx));
+                shell.send_starter(cx);
+                assert!(shell.new_tab_task.is_none());
+                assert!(locked(&shell.store).unwrap().sessions().unwrap().is_empty());
+            })
+            .unwrap();
+        window
+            .update(visual, |shell, w, cx| {
+                shell.select_project("/missing/lanes".into(), w, cx);
+                assert_eq!(
+                    shell.starter_input(cx).unwrap().read(cx).content.as_ref(),
+                    "hello"
+                );
+                assert!(shell.workspace.tabs.is_empty());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("open-first-project").is_none());
+    }
+
+    #[gpui::test]
+    fn missing_agents_cannot_send(cx: &mut gpui::TestAppContext) {
+        let window = fresh(cx, "/missing/lanes", vec![]);
+        window
+            .update(cx, |shell, _, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.offers().count(), 0);
+                assert_eq!(shell.lanes.open, Some(Lane::Add));
+                s.input.update(cx, |i, cx| i.set_text("test".into(), cx));
+                shell.send_starter(cx);
+                assert!(shell.new_tab_task.is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn add_agent_opens_providers(cx: &mut gpui::TestAppContext) {
+        let window = fresh(cx, "/missing/lanes", vec![]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("composer-box").is_none());
+        let point = visual.debug_bounds("add-agent").unwrap().center();
+        visual.simulate_click(point, Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(
+                    shell.settings.as_ref().unwrap().read(cx).section,
+                    crate::settings::Section::Providers
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn keyboard_idea_opens_the_lane_with_the_attachment(cx: &mut gpui::TestAppContext) {
+        let window = fresh(cx, "/missing/lanes", vec![Kind::Codex, Kind::Claude]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, w, cx| {
+                let s = shell.starters().unwrap();
+                s.draft.update(cx, |draft, cx| {
+                    draft.quick_attach(
+                        vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")],
+                        cx,
+                    )
+                });
+                w.focus(&s.focus[&Kind::Claude], cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.simulate_keystrokes("tab tab enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("composer-attachments").is_some());
+        window
+            .update(visual, |shell, _, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.selected, Kind::Claude);
+                assert_eq!(s.input.read(cx).content.as_ref(), IDEAS[0]);
+                assert!(locked(&shell.store).unwrap().sessions().unwrap().is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn ideas_fill_only_an_empty_draft_and_picker_changes_the_open_lane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = fresh(
+            cx,
+            "/missing/lanes",
+            vec![Kind::Codex, Kind::Claude, Kind::Omp, Kind::Pi],
+        );
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(820.), px(520.)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("add-agent").is_none());
+        assert!(visual.debug_bounds("offer-pi").is_none());
+        let composer = visual.debug_bounds("composer-box").unwrap();
+        assert!(visual.debug_bounds("starter-title").unwrap().bottom() <= composer.top());
+        assert!(composer.size.width > px(150.));
+        assert!(visual.debug_bounds("offer-claude").unwrap().left() >= composer.right());
+        assert!(visual.debug_bounds("offer-omp").unwrap().right() <= px(820.));
+        for id in ["composer-add", "composer-model", "composer-access"] {
+            let control = visual.debug_bounds(id).unwrap();
+            assert!(
+                control.left() >= composer.left() && control.right() <= composer.right(),
+                "{id} {control:?} {composer:?}"
+            );
+        }
+        for id in [
+            "idea-codex-0",
+            "idea-codex-1",
+            "idea-codex-2",
+            "idea-claude-0",
+            "idea-claude-1",
+            "idea-claude-2",
+            "idea-omp-0",
+            "idea-omp-1",
+            "idea-omp-2",
+        ] {
+            assert!(visual.debug_bounds(id).is_some(), "{id}");
+        }
+        let point = visual.debug_bounds("idea-claude-1").unwrap().center();
+        visual.simulate_click(point, Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.selected, Kind::Claude);
+                assert_eq!(s.input.read(cx).content.as_ref(), IDEAS[1]);
+                s.input
+                    .update(cx, |input, cx| input.set_text("mine".into(), cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let point = visual.debug_bounds("idea-claude-0").unwrap().center();
+        visual.simulate_click(point, Default::default());
+        window
+            .update(visual, |shell, _, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.input.read(cx).content.as_ref(), "mine");
+                s.draft.update(cx, |draft, cx| {
+                    assert!(draft.apply_model_pick(
+                        &crate::pickers::ModelPicked(Kind::Pi, Some("chosen".into())),
+                        cx
+                    ));
+                    draft.settings.access = monocode_core::agent::AccessMode::Auto;
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let s = shell.starters().unwrap();
+                w.focus(&s.input.focus_handle(cx), cx);
+                assert_eq!(s.selected, Kind::Pi);
+                assert_eq!(s.order[1], Lane::Offer(Kind::Pi));
+                assert!(locked(&shell.store).unwrap().sessions().unwrap().is_empty());
+            })
+            .unwrap();
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                let store = locked(&shell.store).unwrap();
+                let id = shell.workspace.active.unwrap();
+                let settings = store.agent_settings(id).unwrap().unwrap();
+                assert_eq!(settings.model.as_deref(), Some("chosen"));
+                assert_eq!(settings.access, monocode_core::agent::AccessMode::Auto);
+                assert_eq!(store.sessions().unwrap()[0].provider, "pi");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn switching_moves_one_draft_and_sends_once(cx: &mut gpui::TestAppContext) {
+        let window = fresh(cx, "/missing/lanes", vec![Kind::Codex, Kind::Omp]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("open-first-project").is_none());
+        window
+            .update(visual, |shell, _, cx| {
+                let input = shell.starter_input(cx).unwrap();
+                input.update(cx, |i, cx| i.set_text("review this".into(), cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("add-agent").is_some());
+        let strip = visual.debug_bounds("offer-omp").unwrap();
+        visual.simulate_click(strip.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.starters().unwrap().selected, Kind::Omp)
+            })
+            .unwrap();
+        visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-1"
+        } else {
+            "ctrl-1"
+        });
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.selected, Kind::Codex);
+                window.focus(&s.focus[&Kind::Codex], cx);
+            })
+            .unwrap();
+        visual.simulate_keystrokes("right enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let s = shell.starters().unwrap();
+                assert_eq!(s.selected, Kind::Omp);
+                assert_eq!(s.input.read(cx).content.as_ref(), "review this");
+                assert!(shell.lanes.slide.is_none());
+                assert!(shell.workspace.tabs.is_empty());
+                assert!(locked(&shell.store).unwrap().sessions().unwrap().is_empty());
+                shell.send_starter(cx);
+                shell.send_starter(cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let id = shell.workspace.active.unwrap();
+                let store = locked(&shell.store).unwrap();
+                let sessions = store.sessions().unwrap();
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0].provider, "omp");
+                assert_eq!(
+                    store
+                        .load(id)
+                        .unwrap()
+                        .rows
+                        .iter()
+                        .filter(|r| r.is_prompt() && r.text == "review this")
+                        .count(),
+                    1
+                );
+                drop(store);
+                assert_eq!(
+                    shell.starters().unwrap().offers().collect::<Vec<_>>(),
+                    vec![Kind::Codex]
+                );
+                shell.activate_tab(0, w, cx);
+                assert!(shell.starter_input(cx).unwrap().read(cx).content.is_empty());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("composer-box").is_some());
+    }
+
+    #[gpui::test]
+    fn existing_project_keeps_the_normal_lanes(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.set_lanes_layout(true, cx);
+                assert!(!shell.offer_lanes(cx));
+                assert!(shell.starter_input(cx).is_none());
+            })
+            .unwrap();
+    }
 
     fn tabs(ids: &[i64]) -> Vec<TitleTab> {
         ids.iter().map(|id| TitleTab::Session(*id)).collect()

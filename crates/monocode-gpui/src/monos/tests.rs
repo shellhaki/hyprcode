@@ -583,7 +583,15 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
     let cwd = project.clone();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
-            cx.new(|cx| Shell::new(db, Vec::new(), cwd, None, cx))
+            cx.new(|cx| {
+                Shell::new(
+                    db,
+                    Vec::new(),
+                    cwd,
+                    Some(r#"{"lanes_layout":false}"#.into()),
+                    cx,
+                )
+            })
         })
         .unwrap()
     });
@@ -591,7 +599,6 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
     let manager = window
         .update(cx, |shell, _, cx| {
             // These tests exercise the shared title strip in the tabbed layouts.
-            shell.workspace.lanes_layout = false;
             shell.workspace.preferences.tab_animations = false;
             shell.workspace.right_panel_open = true;
             cx.notify();

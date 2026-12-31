@@ -126,6 +126,8 @@ struct OpenMenu {
 }
 use response_menu::ResponseMenu;
 pub(crate) struct SessionChanged;
+pub(crate) struct StarterSend;
+impl EventEmitter<StarterSend> for Conversation {}
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
 /// The review card asked to open the session's recorded changes.
 pub(crate) struct OpenSessionChanges(pub(crate) crate::review::ReviewTab);
@@ -137,6 +139,7 @@ pub(crate) struct Conversation {
     btw_home: (AnchorSlot, f32),
     _btw_observer: Option<Subscription>,
     pub(crate) summary: Session,
+    pub(crate) starter_agents: Option<Vec<Kind>>,
     remote_state: remote::State,
     remote_plans: remote_plans::State,
     store: Database,
@@ -702,6 +705,7 @@ impl Conversation {
             stopping: false,
             notification_cancelled: false,
             draft_hint: false,
+            starter_agents: None,
             model: std::env::var(format!(
                 "MONOCODE_{}_MODEL",
                 summary.provider.to_uppercase()
@@ -916,6 +920,48 @@ impl Conversation {
             self.add_attachments(paths, cx);
         }
     }
+    pub(crate) fn starter(
+        summary: Session,
+        model: Option<String>,
+        store: Database,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(summary, store, cx);
+        if model.is_some() {
+            view.model = model;
+        }
+        view.starter_agents = Some(Vec::new());
+        view.loaded = true;
+        view
+    }
+
+    pub(crate) fn starter_settings(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        settings.model = self.model.clone();
+        settings
+    }
+
+    pub(crate) fn starter_ready(&self, cx: &gpui::App) -> bool {
+        !self.attaching
+            && !self.input.read(cx).is_composing()
+            && (self.input.read(cx).has_message_text() || !self.attachments.is_empty())
+    }
+
+    pub(crate) fn submit_starter(
+        &mut self,
+        target: &Entity<Self>,
+        settings: Settings,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = self.input.read(cx).content.to_string();
+        target.update(cx, |view, cx| {
+            view.attachments = std::mem::take(&mut self.attachments);
+            view.quick_submit(prompt, settings, cx);
+        });
+        self.clear_submitted_mode(cx);
+        self.follow_ups.draft_selected = false;
+    }
+
     pub(crate) fn quick_submit(
         &mut self,
         prompt: String,
@@ -953,6 +999,12 @@ impl Conversation {
     /// `invert` sends a mid-turn message the opposite way from the follow-up
     /// preference: queued when it steers, steering when it queues.
     fn send_follow_up(&mut self, invert: bool, cx: &mut Context<Self>) {
+        if self.starter_agents.is_some() {
+            if self.starter_ready(cx) {
+                cx.emit(StarterSend);
+            }
+            return;
+        }
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
         }
@@ -2056,6 +2108,9 @@ impl Conversation {
         cx.notify();
     }
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if self.starter_agents.is_some() {
+            return;
+        }
         self.settings.revision = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -2325,6 +2380,13 @@ impl Conversation {
         if self.editing_last_turn.pending() || self.status == "Preparing handoff…" {
             return false;
         }
+        if self
+            .starter_agents
+            .as_ref()
+            .is_some_and(|agents| !agents.contains(&picked.0))
+        {
+            return false;
+        }
         let changed_model = self.summary.provider != picked.0.id() || self.model != picked.1;
         if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
             eprintln!(
@@ -2343,20 +2405,22 @@ impl Conversation {
             let restored = reverting
                 .then(|| self.settings.pending_provider_switch.clone())
                 .flatten();
-            let changed = locked(&self.store).and_then(|store| {
-                store.change_provider(self.summary.id, picked.0.id())?;
-                if let Some(id) = restored
-                    .as_ref()
-                    .and_then(|pending| pending.provider_id.as_deref())
-                {
-                    store.provider_id(self.summary.id, id)?;
+            if self.starter_agents.is_none() {
+                let changed = locked(&self.store).and_then(|store| {
+                    store.change_provider(self.summary.id, picked.0.id())?;
+                    if let Some(id) = restored
+                        .as_ref()
+                        .and_then(|pending| pending.provider_id.as_deref())
+                    {
+                        store.provider_id(self.summary.id, id)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = changed {
+                    self.status = error;
+                    cx.notify();
+                    return false;
                 }
-                Ok(())
-            });
-            if let Err(error) = changed {
-                self.status = error;
-                cx.notify();
-                return false;
             }
             if let Some(pending) = restored {
                 self.settings.account = pending.account;
@@ -2463,6 +2527,7 @@ impl Conversation {
     }
     fn toggle_menu(&mut self, kind: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
         if kind == ComposerMenu::Model
+            && self.starter_agents.is_none()
             && cx
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| p.model_controls == "beside")
@@ -2664,10 +2729,18 @@ impl Conversation {
             // ModelPicker: a "Model" row whose flyout lists the models.
             ComposerMenu::Model => {
                 let list = cx.new(|cx| {
-                    let hidden = cx
+                    let mut hidden = cx
                         .try_global::<crate::settings::Preferences>()
                         .map(|p| p.hidden_for(&self.summary.cwd))
                         .unwrap_or_default();
+                    if let Some(agents) = &self.starter_agents {
+                        hidden.extend(
+                            Kind::ALL
+                                .into_iter()
+                                .filter(|k| !agents.contains(k))
+                                .map(|k| k.id().to_owned()),
+                        );
+                    }
                     ModelList::new_for(
                         provider,
                         self.model.clone(),
@@ -2986,7 +3059,7 @@ impl Conversation {
                     .id("composer-box")
                     .debug_selector(|| "composer-box".into())
                     .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                        if this.paste_attachments(cx) {
+                        if this.starter_agents.is_none() && this.paste_attachments(cx) {
                             cx.stop_propagation();
                         }
                     }))
@@ -3027,6 +3100,8 @@ impl Conversation {
                             .pb(px(10.))
                             .child(
                                 tool_pill("composer-add", "Add files or choose a mode")
+                                    .debug_selector(|| "composer-add".into())
+                                    .when(self.starter_agents.is_some(), |d| d.tab_index(0))
                                     .aria_expanded(self.menu_is(ComposerMenu::Add))
                                     .when(self.menu_is(ComposerMenu::Add), |d| d.bg(content(0.2)))
                                     .child(self.add_anchor.probe())
@@ -3054,6 +3129,8 @@ impl Conversation {
                                     .gap_1()
                                     .child(
                                         tool_pill("composer-model", "Model")
+                                            .debug_selector(|| "composer-model".into())
+                                            .when(self.starter_agents.is_some(), |d| d.tab_index(0))
                                             .min_w_0()
                                             .max_w(px(220.))
                                             .flex_shrink(1.)
@@ -3098,6 +3175,8 @@ impl Conversation {
                                     .children(controls)
                                     .child(
                                         tool_pill("composer-access", "Access")
+                                            .debug_selector(|| "composer-access".into())
+                                            .when(self.starter_agents.is_some(), |d| d.tab_index(0))
                                             .aria_label(format!(
                                                 "Access, {}",
                                                 self.settings.access.label()
@@ -3141,7 +3220,7 @@ impl Conversation {
                 runner.cached(crate::composer_runner::Runner::placement())
             }))
             .children(self.remote_notice(cx))
-            .child(self.workspace_bar(cx))
+            .when(self.starter_agents.is_none(), |d| d.child(self.workspace_bar(cx)))
             .into_any_element()
     }
     fn workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3388,6 +3467,7 @@ impl Conversation {
             window.request_animation_frame();
         }
         crate::send_morph::button("send-or-stop", face, &frame, enabled)
+            .when(self.starter_agents.is_some() && enabled, |d| d.tab_index(0))
             // Holding ⌘ (Ctrl elsewhere) flips Queue and Steer; redraw so the
             // label rolls to it while the key is down.
             // Only ⌘'s own changes matter, and only while it changes the action.
@@ -3500,10 +3580,14 @@ impl Conversation {
                                 .line_height(px(28.))
                                 .text_color(content(1.))
                                 .truncate()
-                                .child(format!(
-                                    "What should we work on in {}?",
-                                    self.project_appearance.label(&self.summary.cwd)
-                                )),
+                                .child({
+                                    let project = self.project_appearance.label(&self.summary.cwd);
+                                    if project.trim().is_empty() {
+                                        "What should we work on?".to_owned()
+                                    } else {
+                                        format!("What should we work on in {project}?")
+                                    }
+                                }),
                         )
                     })
                     .child(self.composer(window, cx))
@@ -3885,6 +3969,9 @@ mod composer_motion_tests {
 }
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.starter_agents.is_some() {
+            return self.composer(window, cx);
+        }
         if self._input_focus.is_none() {
             let focus = self.input.focus_handle(cx);
             self._input_focus = Some([

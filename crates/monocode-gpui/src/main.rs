@@ -377,8 +377,14 @@ fn main() {
             .unwrap();
     }
     let mut sessions = db.sessions().expect("read native sessions");
+    let mut cwd = cwd;
     if sessions.is_empty() {
-        sessions.push(db.create("codex", &cwd).expect("create initial session"));
+        let initial = workspace::Workspace::restore(saved.as_deref(), &[], "");
+        if !initial.lanes_layout {
+            sessions.push(db.create("codex", &cwd).expect("create initial session"));
+        } else if !explicit_cwd {
+            cwd = initial.project;
+        }
     }
     // Gather compact sidebar state before entering the platform event loop.
     // The shell does not query thousands of saved agents on the UI thread.
