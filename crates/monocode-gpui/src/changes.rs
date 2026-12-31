@@ -19,7 +19,7 @@ use gpui::{
 use monocode_core::{
     agent::{AccessMode, Settings},
     provider::{self, Event, Kind, Request},
-    scm::{self, ChangedFile, DiffIndex, Pr},
+    scm::{self, ChangedFile, DiffIndex},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -210,6 +210,33 @@ struct OpenMenu {
     _events: Subscription,
 }
 
+#[derive(PartialEq, Eq)]
+struct PrTarget {
+    branch: String,
+    remote: String,
+    head: Option<String>,
+    pushed: bool,
+}
+
+impl PrTarget {
+    fn from_index(index: &DiffIndex) -> Option<Self> {
+        Some(Self {
+            branch: index.branch.clone()?,
+            remote: index.remote.clone()?,
+            head: index.head.clone(),
+            pushed: index.head_pushed,
+        })
+    }
+}
+
+enum PrLookup {
+    Idle,
+    Loading(Arc<AtomicBool>),
+    Failed(String),
+    Empty,
+    Ready,
+}
+
 pub(crate) struct Changes {
     git: Entity<ProjectGit>,
     cwd: String,
@@ -220,8 +247,10 @@ pub(crate) struct Changes {
     busy: Option<String>,
     status: Option<String>,
     status_clear: Option<Task<()>>,
-    pr: Option<Pr>,
-    pr_branch: Option<String>,
+    pr: Option<scm::PrCard>,
+    pr_target: Option<PrTarget>,
+    pr_lookup: PrLookup,
+    pr_expanded: bool,
     pr_request: u64,
     generate_cancel: Option<Arc<AtomicBool>>,
     staged_open: bool,
@@ -259,7 +288,9 @@ impl Changes {
             status: None,
             status_clear: None,
             pr: None,
-            pr_branch: None,
+            pr_target: None,
+            pr_lookup: PrLookup::Idle,
+            pr_expanded: false,
             pr_request: 0,
             generate_cancel: None,
             staged_open: true,
@@ -292,6 +323,8 @@ impl Changes {
             if self.pr_request == request {
                 self.load_pr(cx);
             }
+        } else {
+            self.cancel_pr();
         }
     }
     pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
@@ -311,7 +344,9 @@ impl Changes {
             self.cancel_generate();
             self.amend = None;
             self.pr = None;
-            self.pr_branch = None;
+            self.pr_target = None;
+            self.pr_expanded = false;
+            self.cancel_pr();
             self.selected = None;
             self.message
                 .update(cx, |m, cx| m.set_text(String::new(), cx));
@@ -325,40 +360,91 @@ impl Changes {
             self.message
                 .update(cx, |m, cx| m.set_text(String::new(), cx));
         }
-        let branch = index.as_ref().and_then(|i| i.branch.clone());
-        if self.enabled && branch != self.pr_branch {
-            self.pr_branch = branch;
-            self.load_pr(cx);
+        let target = index.as_ref().and_then(PrTarget::from_index);
+        if target != self.pr_target {
+            if self
+                .pr_target
+                .as_ref()
+                .zip(target.as_ref())
+                .is_none_or(|(old, new)| old.branch != new.branch || old.remote != new.remote)
+            {
+                self.pr = None;
+                self.pr_expanded = false;
+            }
+            self.pr_target = target;
+            self.cancel_pr();
+            if self.enabled {
+                self.load_pr(cx);
+            }
         }
         self.rebuild(cx);
     }
+
+    fn cancel_pr(&mut self) {
+        if let PrLookup::Loading(cancel) = &self.pr_lookup {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.pr_lookup = PrLookup::Idle;
+    }
+
     fn load_pr(&mut self, cx: &mut Context<Self>) {
+        self.cancel_pr();
         self.pr_request += 1;
         let request = self.pr_request;
-        let branch = self
-            .git
-            .read(cx)
-            .index
-            .as_ref()
-            .and_then(|i| i.branch.clone());
-        if self.cwd.is_empty() || self.cwd == "~" || branch.is_none() {
-            self.pr = None;
+        let Some(target) = &self.pr_target else {
+            return;
+        };
+        if self.cwd.is_empty() || self.cwd == "~" {
             return;
         }
+        let branch = target.branch.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pr_lookup = PrLookup::Loading(cancel.clone());
+        cx.notify();
         let path = PathBuf::from(&self.cwd);
         let work = cx
             .background_executor()
-            .spawn(async move { scm::pr_status(&path) });
+            .spawn(async move { scm::pr_card(&path, &branch, &cancel) });
         cx.spawn(async move |this, cx| {
-            let pr = work.await.ok().flatten();
+            let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.pr_request == request {
-                    this.pr = pr;
-                    cx.notify();
-                }
+                this.finish_pr(request, result);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn finish_pr(&mut self, request: u64, result: Result<Option<scm::PrCard>, String>) {
+        if self.pr_request != request || !matches!(self.pr_lookup, PrLookup::Loading(_)) {
+            return;
+        }
+        self.pr_lookup = match result {
+            Err(error) => PrLookup::Failed(error),
+            Ok(None) => {
+                self.pr = None;
+                self.pr_expanded = false;
+                PrLookup::Empty
+            }
+            Ok(Some(mut card)) => {
+                let mut lookup = PrLookup::Ready;
+                if let Some(checks) = &mut card.checks
+                    && let Err(error) = &checks.jobs
+                {
+                    lookup = PrLookup::Failed(error.clone());
+                    if let Some(old) = &self.pr
+                        && old.pr.url == card.pr.url
+                        && let Some(previous) = &old.checks
+                        && previous.repo == checks.repo
+                        && previous.commit == checks.commit
+                    {
+                        checks.jobs = previous.jobs.clone();
+                    }
+                }
+                self.pr = Some(card);
+                lookup
+            }
+        };
     }
     fn staged_unstaged(index: Option<&DiffIndex>) -> (Vec<usize>, Vec<usize>) {
         let files = index.map_or(&[][..], |i| &i.files[..]);
@@ -728,7 +814,7 @@ impl Changes {
         index.is_some_and(|i| i.branch.is_some() && i.branch == i.default_branch)
     }
     fn commit(&mut self, push: bool, create_pr: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_commit(cx) {
+        if !self.can_commit(cx) || (create_pr && !matches!(self.pr_lookup, PrLookup::Empty)) {
             return;
         }
         let index = self.index(cx);
@@ -795,6 +881,8 @@ impl Changes {
                     .update(cx, |m, cx| m.set_text(String::new(), cx));
                 if let Some(harness) = pr {
                     this.open_created_pr(harness, window, cx);
+                } else if push {
+                    this.load_pr(cx);
                 }
             },
             window,
@@ -958,8 +1046,8 @@ impl Changes {
             && has_remote
             && !diverged
             && (self.amend.is_none() || !head_pushed);
-        let open_pr = self.pr.as_ref().is_some_and(|p| p.state == "open");
-        (can_push, can_push && !open_pr && !Self::on_default(index))
+        let empty = matches!(self.pr_lookup, PrLookup::Empty);
+        (can_push, can_push && empty && !Self::on_default(index))
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1226,7 +1314,7 @@ impl Changes {
         }
         let busy = self.busy.is_some();
         let (ahead, behind) = (index.ahead, index.behind);
-        let has_open_pr = self.pr.as_ref().is_some_and(|p| p.state == "open");
+        let has_open_pr = self.pr.is_some();
         let on_default = Self::on_default(Some(index));
         let diverged = ahead > 0 && behind > 0;
         let files = index.files.len();
@@ -1240,9 +1328,10 @@ impl Changes {
             && files == 0
             && index.ahead_of_default > 0
             && behind == 0;
-        let can_view_pr = has_open_pr && self.pr.as_ref().is_some_and(|p| !p.url.is_empty());
-        let show_create = !has_open_pr && !on_default;
-        if !can_publish && !can_sync && !show_create && !has_open_pr {
+        let show_create = matches!(self.pr_lookup, PrLookup::Empty) && !on_default;
+        let loading = matches!(self.pr_lookup, PrLookup::Loading(_));
+        let failed = matches!(self.pr_lookup, PrLookup::Failed(_));
+        if !can_publish && !can_sync && !show_create && !has_open_pr && !loading && !failed {
             return div().into_any_element();
         }
         let dest = index.upstream.clone().unwrap_or_else(|| {
@@ -1270,6 +1359,12 @@ impl Changes {
         let button = |id: &'static str, title: String, enabled: bool| {
             div()
                 .id(id)
+                .debug_selector(move || id.into())
+                .when(enabled, |d| {
+                    d.focusable()
+                        .tab_stop(true)
+                        .focus_visible(|s| s.border_1().border_color(accent_color()))
+                })
                 .role(Role::Button)
                 .aria_label(SharedString::from(title))
                 .h(px(28.))
@@ -1363,32 +1458,149 @@ impl Changes {
                         }),
                 )
             })
-            .when(has_open_pr, |d| {
-                let pr = self.pr.clone().unwrap_or(Pr {
-                    number: 0,
-                    title: String::new(),
-                    url: String::new(),
-                    state: String::new(),
-                });
-                let title = if pr.title.is_empty() {
-                    "View pull request".to_owned()
-                } else {
-                    format!("View PR #{}: {}", pr.number, pr.title)
-                };
-                let enabled = can_view_pr && !busy;
+            .when_some(self.pr.as_ref(), |d, card| {
+                let pr = &card.pr;
+                let title = format!("View PR #{}: {}", pr.number, pr.title);
                 let url = pr.url.clone();
+                let enabled = !url.is_empty() && !busy;
+                let view = button("view-pr", title, enabled)
+                    .child(glyph("external-link"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("View PR #{}", pr.number)),
+                    )
+                    .when(enabled, |d| d.on_click(move |_, _, cx| cx.open_url(&url)));
+                let Some(checks) = &card.checks else {
+                    return d.child(view);
+                };
+                let summary = checks.summary();
+                let label = format!("{} · {} · {}", checks.repo, checks.commit, summary);
+                let old = (loading || failed) && checks.jobs.is_ok();
+                let toggle = button("pr-checks", label, true)
+                    .h_auto()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("pr-commit-{}", checks.commit))
+                                    .child(format!(
+                                        "{}{}",
+                                        if old { "Old · " } else { "" },
+                                        &checks.commit[..8]
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("pr-{summary}"))
+                                    .child(summary),
+                            ),
+                    )
+                    .child(glyph(if self.pr_expanded {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pr_expanded = !this.pr_expanded;
+                        if this.pr_expanded && !matches!(this.pr_lookup, PrLookup::Loading(_)) {
+                            this.load_pr(cx);
+                        }
+                        cx.notify();
+                    }));
                 d.child(
-                    button("view-pr", title, enabled)
-                        .child(glyph("external-link"))
-                        .child(div().min_w_0().truncate().child(if pr.number > 0 {
-                            format!("View PR #{}", pr.number)
-                        } else {
-                            "View PR".into()
-                        }))
-                        .when(enabled, |d| d.on_click(move |_, _, cx| cx.open_url(&url))),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(view)
+                        .child(toggle),
+                )
+                .when(self.pr_expanded, |d| d.child(Self::pr_jobs(checks)))
+            })
+            .when(loading, |d| {
+                d.child(
+                    button("cancel-pr-read", "Cancel pull request lookup".into(), true)
+                        .child("Loading… Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_pr();
+                            this.pr_lookup = PrLookup::Failed("Lookup cancelled.".into());
+                            cx.notify();
+                        })),
                 )
             })
+            .when(failed, |d| {
+                let PrLookup::Failed(error) = &self.pr_lookup else {
+                    return d;
+                };
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.8))
+                        .child(error.clone()),
+                )
+            })
+            .when(
+                !loading
+                    && (failed
+                        || show_create
+                        || self.pr.as_ref().is_some_and(|card| card.checks.is_some())),
+                |d| {
+                    let label = if failed { "Retry" } else { "Refresh" };
+                    d.child(
+                        button("refresh-pr", label.into(), true)
+                            .child(glyph("refresh-cw"))
+                            .child(label)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_pr(cx))),
+                    )
+                },
+            )
             .into_any_element()
+    }
+
+    fn pr_jobs(checks: &scm::PrChecks) -> impl IntoElement {
+        let jobs = checks.jobs.as_deref().unwrap_or_default();
+        let mut occurrences = std::collections::HashMap::new();
+        div()
+            .id("pr-jobs")
+            .max_h(px(160.))
+            .overflow_y_scroll()
+            .text_size(px(12.))
+            .text_color(content(0.9))
+            .children(jobs.iter().enumerate().map(|(i, job)| {
+                let url = job.url.clone();
+                let occurrence = occurrences.entry((&job.name, &job.url)).or_insert(0);
+                *occurrence += 1;
+                let id = format!("job-{}-{}-{}-{occurrence}", checks.commit, job.name, url);
+                let label = format!("{}. {} · {}", i + 1, job.name, job.result);
+                div()
+                    .id(SharedString::from(id))
+                    .debug_selector(|| label.clone())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(|s| s.border_1().border_color(accent_color()))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .py_1()
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "{}. {}",
+                        i + 1,
+                        job.name
+                    )))
+                    .child(job.result)
+                    .child(icon("external-link", 12.).text_color(content(0.7)))
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            }))
     }
 
     fn hover_line(&mut self, ix: usize, hovering: bool, cx: &mut Context<Self>) {
@@ -2015,6 +2227,160 @@ mod tests {
             })
             .unwrap();
     }
+    fn pr_window(cx: &mut gpui::TestAppContext) -> gpui::WindowHandle<Changes> {
+        let git = cx.update(|cx| cx.new(|cx| ProjectGit::new("/missing/pr-test".into(), cx)));
+        cx.run_until_parked();
+        let window = cx.update(|cx| {
+            let options = gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                    gpui::point(px(0.), px(0.)),
+                    gpui::size(px(360.), px(720.)),
+                ))),
+                ..Default::default()
+            };
+            cx.open_window(options, |window, cx| {
+                git.update(cx, |git, _| {
+                    git.index = Some(DiffIndex {
+                        branch: Some("feature".into()),
+                        default_branch: Some("main".into()),
+                        remote: Some("origin".into()),
+                        upstream: Some("origin/feature".into()),
+                        ahead_of_default: 1,
+                        ..Default::default()
+                    })
+                });
+                cx.new(|cx| {
+                    let mut changes = Changes::new(git, window, cx);
+                    changes.index_changed(cx);
+                    changes
+                })
+            })
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+    }
+
+    fn card(commit: char) -> scm::PrCard {
+        scm::PrCard {
+            pr: scm::Pr {
+                number: 7,
+                title: "Build".into(),
+                url: "https://github.com/acme/widget/pull/7".into(),
+                state: "open".into(),
+            },
+            checks: Some(scm::PrChecks {
+                repo: "acme/widget".into(),
+                commit: commit.to_string().repeat(40),
+                jobs: Ok(["failed", "passed", "passed", "running"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, result)| scm::PrJob {
+                        name: "tests".into(),
+                        result,
+                        url: format!("https://github.com/acme/widget/actions/runs/1/job/{i}"),
+                    })
+                    .collect()),
+            }),
+        }
+    }
+
+    #[gpui::test]
+    fn check_count_and_job_links_in_changes(cx: &mut gpui::TestAppContext) {
+        let window = pr_window(cx);
+        window
+            .update(cx, |changes, _, cx| {
+                changes.pr = Some(card('a'));
+                changes.pr_lookup = PrLookup::Ready;
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let view = visual.debug_bounds("view-pr").unwrap();
+        let count = visual
+            .debug_bounds("pr-1 failed · 1 running · 2 passed")
+            .unwrap();
+        assert!(count.origin.x > view.origin.x);
+        assert!(
+            visual
+                .debug_bounds("pr-commit-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .is_some()
+        );
+        visual.simulate_click(view.center(), Default::default());
+        assert_eq!(
+            visual.opened_url().as_deref(),
+            Some("https://github.com/acme/widget/pull/7")
+        );
+        visual.simulate_click(count.center(), Default::default());
+        visual.run_until_parked();
+        for (i, label) in ["1. tests · failed", "2. tests · passed"]
+            .into_iter()
+            .enumerate()
+        {
+            let row = visual.debug_bounds(label).unwrap();
+            visual.simulate_click(row.center(), Default::default());
+            assert_eq!(
+                visual.opened_url(),
+                Some(format!(
+                    "https://github.com/acme/widget/actions/runs/1/job/{i}"
+                ))
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn create_only_after_empty_result(cx: &mut gpui::TestAppContext) {
+        let window = pr_window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for (result, empty) in [(Err("offline".into()), false), (Ok(None), true)] {
+            window
+                .update(visual, |changes, _, cx| {
+                    changes.pr_lookup = PrLookup::Loading(Default::default());
+                    changes.finish_pr(changes.pr_request, result);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.run_until_parked();
+            assert_eq!(visual.debug_bounds("create-pr").is_some(), empty);
+            assert!(visual.debug_bounds("refresh-pr").is_some());
+        }
+    }
+
+    #[gpui::test]
+    fn reverse_branch_and_push_replies_do_not_replace_new_jobs(cx: &mut gpui::TestAppContext) {
+        let window = pr_window(cx);
+        window
+            .update(cx, |changes, _, cx| {
+                changes.enabled = true;
+                let mut start = |branch: &str, head: char| {
+                    changes.git.update(cx, |git, _| {
+                        let index = git.index.as_mut().unwrap();
+                        index.branch = Some(branch.into());
+                        index.head = Some(head.to_string().repeat(40));
+                    });
+                    changes.index_changed(cx);
+                    assert!(matches!(changes.pr_lookup, PrLookup::Loading(_)));
+                    changes.pr_request
+                };
+                let first = start("one", 'a');
+                let second = start("two", 'b');
+                let pushed = start("two", 'c');
+                assert!(first < second && second < pushed);
+                changes.finish_pr(first, Ok(Some(card('a'))));
+                assert!(changes.pr.is_none());
+                changes.finish_pr(pushed, Ok(Some(card('c'))));
+                changes.finish_pr(second, Ok(Some(card('b'))));
+                changes.finish_pr(first, Ok(None));
+                assert_eq!(
+                    changes.pr.as_ref().unwrap().checks.as_ref().unwrap().commit,
+                    "c".repeat(40)
+                );
+            })
+            .unwrap();
+    }
+
     fn f(relative: &str, status: &str) -> ChangedFile {
         ChangedFile {
             path: format!("/r/{relative}"),

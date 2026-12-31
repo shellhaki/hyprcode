@@ -845,15 +845,15 @@ fn sync_pulls_then_pushes() {
 #[test]
 fn parse_gh_pr_list_prefers_open() {
     let json = r#"[{"number":2,"title":"Old","url":"https://example.com/2","state":"MERGED"},{"number":3,"title":"Now","url":"https://example.com/3","state":"OPEN"}]"#;
-    let pr = parse_gh_pr_list(json).unwrap();
+    let pr = parse_gh_pr_list(json).unwrap().unwrap();
     assert_eq!(pr.number, 3);
     assert_eq!(pr.state, "open");
     let pr = parse_gh_pr_list(
         r#"[{"number":2,"title":"Old","url":"u","state":"MERGED"},{"number":1,"title":"Older","url":"u","state":"CLOSED"}]"#,
     )
-    .unwrap();
+    .unwrap().unwrap();
     assert_eq!((pr.number, pr.state.as_str()), (2, "merged"));
-    assert_eq!(parse_gh_pr_list("[]"), None);
+    assert_eq!(parse_gh_pr_list("[]").unwrap(), None);
 }
 
 #[test]
@@ -1031,4 +1031,119 @@ fn commit_files_and_diffs_include_the_root_commit() {
     );
     assert_eq!(commit_files(dir.path(), &root).unwrap().len(), 1);
     assert!(commit_files(dir.path(), "not-a-sha").is_err());
+}
+
+#[test]
+fn malformed_pr_list_is_not_empty() {
+    assert!(parse_gh_pr_list("not json").is_err());
+}
+
+fn fake_card(jobs: serde_json::Value, change: impl FnOnce(&mut serde_json::Value)) -> PrCard {
+    let row = json!({"number":7, "title":"Build", "state":"OPEN", "url":"https://github.com/acme/widget/pull/7",
+        "headRepositoryOwner":{"login":"acme"}, "headRefName":"feature", "headRefOid":"a".repeat(40)});
+    let mut view = row.clone();
+    view["statusCheckRollup"] = jobs;
+    change(&mut view);
+    read_pr_card("feature", |args| match args {
+        ["repo","view","--json","nameWithOwner"] => Ok(r#"{"nameWithOwner":"acme/widget"}"#.into()),
+        ["pr","list","--repo","acme/widget","--head","feature","--state","open","--limit","1","--json",_] => Ok(json!([row]).to_string()),
+        ["pr","view","7","--repo","acme/widget","--json",_] => Ok(view.to_string()),
+        _ => panic!("unexpected command {args:?}"),
+    }).unwrap().unwrap()
+}
+
+#[test]
+fn pr_rollup_counts_and_preserves_distinct_jobs() {
+    let card = fake_card(
+        json!([
+            {"name":"test","conclusion":"FAILURE","detailsUrl":"https://github.com/acme/widget/actions/runs/1/job/3"},
+            {"name":"test","conclusion":"SUCCESS","detailsUrl":"https://github.com/acme/widget/actions/runs/1/job/4"},
+            {"context":"lint","state":"SUCCESS"},
+            {"name":"build","status":"IN_PROGRESS","conclusion":""}
+        ]),
+        |_| {},
+    );
+    let checks = card.checks.unwrap();
+    assert_eq!(checks.summary(), "1 failed · 1 running · 2 passed");
+    assert_eq!(checks.commit, "a".repeat(40));
+    let jobs = checks.jobs.unwrap();
+    assert_eq!(jobs[0].name, jobs[1].name);
+    assert_ne!(jobs[0].url, jobs[1].url);
+    assert_eq!(jobs[2].name, "lint");
+    assert_eq!(
+        fake_card(json!([]), |_| {}).checks.unwrap().summary(),
+        "No checks reported"
+    );
+    let checks = fake_card(
+        json!([
+            {"conclusion":"SKIPPED"}, {"conclusion":"NEUTRAL"}, {"conclusion":"TIMED_OUT"},
+            {"conclusion":"CANCELLED"}, {"state":"NEW","targetUrl":"file:///tmp"}
+        ]),
+        |_| {},
+    )
+    .checks
+    .unwrap();
+    assert_eq!(
+        checks.summary(),
+        "1 timed out · 1 cancelled · 1 unknown · 1 skipped · 1 neutral"
+    );
+    assert_eq!(checks.jobs.unwrap()[4].url, card.pr.url);
+}
+
+#[test]
+fn mismatched_or_missing_checks_keep_only_the_link() {
+    for (key, value) in [
+        ("number", json!(8)),
+        ("headRefName", json!("other")),
+        ("headRefOid", json!("b".repeat(40))),
+        ("url", json!("https://github.com/other/widget/pull/7")),
+        ("state", json!("CLOSED")),
+        ("statusCheckRollup", json!(null)),
+    ] {
+        let card = fake_card(json!([{"conclusion":"SUCCESS"}]), |view| view[key] = value);
+        assert_eq!(card.pr.url, "https://github.com/acme/widget/pull/7");
+        assert!(card.checks.unwrap().jobs.is_err());
+    }
+}
+
+#[test]
+fn only_empty_open_list_allows_creation() {
+    for reply in [Err("denied"), Err("offline"), Ok(""), Ok("{}"), Ok("[]")] {
+        let result = read_pr_card("feature", |args| match args[0] {
+            "repo" => Ok(r#"{"nameWithOwner":"acme/widget"}"#.into()),
+            "pr" => reply.map(String::from).map_err(String::from),
+            _ => unreachable!(),
+        });
+        if reply == Ok("[]") {
+            assert!(result.unwrap().is_none());
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gh_reads_stop_on_failure_timeout_and_cancel() {
+    let cancel = AtomicBool::new(false);
+    let timeout = Duration::from_secs(3);
+    assert!(read_gh(Command::new("/missing/gh"), &cancel, timeout).is_err());
+    assert!(read_gh(Command::new("/usr/bin/false"), &cancel, timeout).is_err());
+    let slow = || {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("10");
+        cmd
+    };
+    let start = Instant::now();
+    assert!(read_gh(slow(), &cancel, Duration::from_millis(50))
+        .unwrap_err()
+        .contains("timed out"));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(read_gh(slow(), &cancel, timeout).unwrap_err(), "Cancelled");
+    });
+    assert!(start.elapsed() < timeout);
 }
