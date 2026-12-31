@@ -678,6 +678,13 @@ impl Element for Placed {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // Deferred popovers paint after the native browser has positioned itself.
+        #[cfg(target_os = "macos")]
+        if let Some(shell) = window.root::<crate::shell::Shell>().flatten()
+            && let Some(panel) = &shell.read(cx).right_panel
+        {
+            panel.read(cx).hide_browser(cx);
+        }
         self.frame.paint(window, cx);
         let Some(dismiss) = self.on_dismiss.clone() else {
             return;
