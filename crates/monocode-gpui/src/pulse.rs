@@ -3,12 +3,7 @@
 //!
 //! A view that paints a loop leases the clock for itself. Each tick notifies
 //! every leased view together, so all loops land in one frame instead of one
-//! frame per spinner, and at 30Hz or less instead of the display's 120Hz. A
-//! lease ends when its view was notified but did not paint a loop again, so
-//! a closed, scrolled-away or hidden spinner stops costing anything, and the
-//! clock parks once no lease is left. While no window is visible the clock
-//! slows every loop down further; a visible window behind another app's keeps
-//! the full pace, since its loops are still on screen.
+//! frame per spinner. Hidden windows resume on their next visible frame.
 use gpui::{
     AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, Pixels, Window,
@@ -18,31 +13,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TICK: Duration = Duration::from_millis(33);
-/// A hidden app's loops tick this many times slower.
-const BACKGROUND_STRIDE: u64 = 8;
+pub(crate) const TICK: Duration = Duration::from_millis(84);
+const STREAM: Duration = Duration::from_millis(28);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Rate {
-    /// About 30fps: rotations and fades that must look continuous.
     Smooth,
-    /// About 15fps: small loaders.
     Half,
-    /// About 7.5fps: pixel art that steps between a few poses.
     Low,
 }
 impl Rate {
     fn stride(self) -> u64 {
         match self {
-            Rate::Smooth => 1,
-            Rate::Half => 2,
-            Rate::Low => 4,
+            Rate::Smooth | Rate::Half => 3,
+            Rate::Low => 6,
         }
     }
 }
 
 type FrameCallback = Box<dyn FnOnce(&mut App)>;
 struct Lease {
+    window: gpui::AnyWindowHandle,
     rate: Rate,
     /// Painted a loop since the clock last notified it.
     painted: bool,
@@ -55,6 +46,8 @@ struct Clock {
     leases: HashMap<EntityId, Lease>,
     /// Waiters for the next tick, see [`beat`].
     beats: Vec<async_channel::Sender<()>>,
+    watching_windows: bool,
+    observed: std::collections::HashSet<gpui::AnyWindowHandle>,
     tick: u64,
     running: bool,
 }
@@ -67,7 +60,7 @@ pub(crate) fn request(rate: Rate, window: &Window, cx: &mut App) -> bool {
     request_inner(rate, window, cx, None)
 }
 
-/// Stream presentation uses the same coalesced 30Hz wakeup as decorative
+/// Stream presentation shares the clock with decorative
 /// loops, advancing its state before notifying rather than spawning a timer.
 pub(crate) fn request_frame(
     rate: Rate,
@@ -88,7 +81,36 @@ fn request_inner(
         return false;
     }
     let view = window.current_view();
+    if cx
+        .try_global::<Clock>()
+        .is_none_or(|clock| !clock.watching_windows)
+    {
+        cx.default_global::<Clock>().watching_windows = true;
+        cx.on_window_closed(|cx, id| {
+            cx.global_mut::<Clock>()
+                .observed
+                .retain(|handle| handle.window_id() != id);
+        })
+        .detach();
+    }
     let clock = cx.default_global::<Clock>();
+    let handle = window.window_handle();
+    if clock.observed.insert(handle) {
+        window
+            .observe_window_visibility(move |visibility, window, cx| {
+                if visibility.is_visible() {
+                    window.refresh();
+                } else {
+                    cx.global_mut::<Clock>()
+                        .leases
+                        .retain(|_, lease| lease.window != handle || lease.on_tick.is_some());
+                }
+            })
+            .detach();
+    }
+    if !window.is_visible() && on_tick.is_none() {
+        return false;
+    }
     clock
         .leases
         .entry(view)
@@ -102,6 +124,7 @@ fn request_inner(
             }
         })
         .or_insert_with(|| Lease {
+            window: handle,
             rate,
             painted: true,
             on_tick,
@@ -110,8 +133,20 @@ fn request_inner(
         clock.running = true;
         cx.spawn(async move |cx| {
             loop {
-                cx.background_executor().timer(TICK).await;
-                if !cx.update(tick) {
+                let interval = cx.update(|cx| {
+                    if cx
+                        .global::<Clock>()
+                        .leases
+                        .values()
+                        .any(|l| l.on_tick.is_some())
+                    {
+                        STREAM
+                    } else {
+                        TICK
+                    }
+                });
+                cx.background_executor().timer(interval).await;
+                if !cx.update(|cx| tick(cx, interval)) {
                     break;
                 }
             }
@@ -125,7 +160,8 @@ fn request_inner(
 pub(crate) fn elapsed(cx: &mut App) -> Duration {
     let now = cx.background_executor().now();
     let clock = cx.default_global::<Clock>();
-    now - *clock.epoch.get_or_insert(now)
+    let elapsed = now - *clock.epoch.get_or_insert(now);
+    Duration::from_millis((elapsed.as_millis() / TICK.as_millis() * TICK.as_millis()) as u64)
 }
 
 /// The fraction of `period` the shared clock is into, in `0..1`.
@@ -164,19 +200,23 @@ pub(crate) async fn beat(cx: &mut gpui::AsyncApp) {
     }
 }
 
-fn tick(cx: &mut App) -> bool {
-    let background = !app_visible(cx);
+fn tick(cx: &mut App, interval: Duration) -> bool {
+    let reduced = cx.reduce_motion();
     let clock = cx.global_mut::<Clock>();
     // Before the loops notify, so whatever the waiters change draws with them.
     for beat in clock.beats.drain(..) {
         beat.try_send(()).ok();
     }
-    clock.tick = clock.tick.wrapping_add(1);
+    // Count stream intervals so changing pace never starts another timer.
+    let steps = (interval.as_millis() / STREAM.as_millis()) as u64;
+    clock.tick = clock.tick.wrapping_add(steps);
     let tick = clock.tick;
     let mut due = Vec::new();
     clock.leases.retain(|view, lease| {
-        let stride = lease.rate.stride() * if background { BACKGROUND_STRIDE } else { 1 };
-        if !tick.is_multiple_of(stride) {
+        if reduced && lease.on_tick.is_none() {
+            return false;
+        }
+        if lease.on_tick.is_none() && tick % lease.rate.stride() >= steps {
             return true;
         }
         if !lease.painted {
@@ -206,15 +246,6 @@ pub(crate) fn app_active(cx: &mut App) -> bool {
     cx.windows().into_iter().any(|window| {
         window
             .update(cx, |_, window, _| window.is_window_active())
-            .unwrap_or(false)
-    })
-}
-
-/// Whether any window is on screen: an inactive window can still be in view.
-fn app_visible(cx: &mut App) -> bool {
-    cx.windows().into_iter().any(|window| {
-        window
-            .update(cx, |_, window, _| window.is_visible())
             .unwrap_or(false)
     })
 }
@@ -303,6 +334,7 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, div, prelude::*};
     use std::{cell::Cell, rc::Rc};
 
+    const SAMPLE_TICKS: u32 = 8;
     struct Spinner {
         spinning: bool,
         renders: Rc<Cell<usize>>,
@@ -341,12 +373,10 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        cx.executor()
-            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 3);
+        cx.executor().advance_clock(TICK * SAMPLE_TICKS * 3);
         cx.run_until_parked();
         let stopped = renders.get();
-        cx.executor()
-            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 3);
+        cx.executor().advance_clock(TICK * SAMPLE_TICKS * 3);
         cx.run_until_parked();
         assert_eq!(
             renders.get(),
@@ -357,7 +387,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_visible_window_keeps_full_pace_and_a_hidden_one_slows(cx: &mut TestAppContext) {
+    fn a_visible_window_keeps_full_pace_and_a_hidden_one_stops(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(false));
         let renders = Rc::new(Cell::new(0));
         let (_view, cx) = cx.add_window_view(|_, _| Spinner {
@@ -367,20 +397,23 @@ mod tests {
         cx.run_until_parked();
         // A test window is visible but never active, like one behind another app.
         let start = renders.get();
-        cx.executor().advance_clock(TICK * BACKGROUND_STRIDE as u32);
+        cx.executor().advance_clock(TICK * SAMPLE_TICKS);
         cx.run_until_parked();
-        assert_eq!(renders.get() - start, BACKGROUND_STRIDE as usize);
+        assert_eq!(renders.get() - start, SAMPLE_TICKS as usize);
 
         cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
         cx.run_until_parked();
         let hidden = renders.get();
-        cx.executor()
-            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 2);
+        cx.executor().advance_clock(TICK * SAMPLE_TICKS * 2);
         cx.run_until_parked();
-        assert!(
-            renders.get() - hidden <= 2,
-            "a hidden app's loops slow down"
-        );
+        assert_eq!(renders.get(), hidden);
+        cx.update(|_, cx| assert!(!running(cx)));
+        cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        cx.run_until_parked();
+        let resumed = renders.get();
+        cx.executor().advance_clock(TICK * 2);
+        cx.run_until_parked();
+        assert!(renders.get() > resumed);
     }
 
     #[gpui::test]
@@ -393,8 +426,7 @@ mod tests {
         });
         cx.run_until_parked();
         let first = renders.get();
-        cx.executor()
-            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 3);
+        cx.executor().advance_clock(TICK * SAMPLE_TICKS * 3);
         cx.run_until_parked();
         assert_eq!(renders.get(), first);
     }
@@ -433,7 +465,7 @@ mod tests {
             ticks: ticks.clone(),
         });
         cx.run_until_parked();
-        cx.executor().advance_clock(TICK);
+        cx.executor().advance_clock(STREAM);
         cx.run_until_parked();
         assert_eq!(ticks.get(), 1);
         view.update(cx, |stream, cx| {
@@ -441,8 +473,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        cx.executor()
-            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 3);
+        cx.executor().advance_clock(TICK * SAMPLE_TICKS * 3);
         cx.run_until_parked();
         assert_eq!(ticks.get(), 1);
         cx.update(|_, cx| assert!(!running(cx)));

@@ -1849,6 +1849,28 @@ impl Element for InputElement {
         });
     }
 }
+impl Input {
+    fn accessibility_edit(
+        &mut self,
+        action: gpui::AccessibleAction,
+        data: Option<&gpui::accesskit::ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.secret || self.read_only {
+            return;
+        }
+        let Some(gpui::accesskit::ActionData::Value(text)) = data else {
+            return;
+        };
+        let range = match action {
+            gpui::AccessibleAction::SetValue => 0..self.content.len(),
+            gpui::AccessibleAction::ReplaceSelectedText => self.selection.clone(),
+            _ => return,
+        };
+        self.replace_text_in_range(Some(self.range16(range)), text, window, cx);
+    }
+}
 impl Render for Input {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -1860,6 +1882,20 @@ impl Render for Input {
                 Role::MultilineTextInput
             })
             .aria_label(self.label.clone())
+            .when(!self.read_only && !self.secret, |mut d| {
+                for action in [
+                    gpui::AccessibleAction::SetValue,
+                    gpui::AccessibleAction::ReplaceSelectedText,
+                ] {
+                    let input = cx.entity().downgrade();
+                    d = d.on_a11y_action(action, move |data, window, cx| {
+                        let _ = input.update(cx, |input, cx| {
+                            input.accessibility_edit(action, data, window, cx)
+                        });
+                    });
+                }
+                d
+            })
             .aria_value(if self.secret {
                 "*".repeat(self.content.chars().count()).into()
             } else {
@@ -2186,6 +2222,24 @@ mod native_input_tests {
         window
             .update(cx, |input, _, _| {
                 assert_eq!(input.content.encode_utf16().count(), 47)
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn accessibility_edits_use_the_composer_selection(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        window
+            .update(cx, |input, w, cx| {
+                use gpui::{AccessibleAction::*, accesskit::ActionData::Value};
+                input.accessibility_edit(SetValue, Some(&Value("🙂abc".into())), w, cx);
+                input.selection = 4..6;
+                input.accessibility_edit(ReplaceSelectedText, Some(&Value("Z".into())), w, cx);
+                assert_eq!(input.content, "🙂Zc");
+                input.accessibility_edit(SetValue, Some(&Value("whole".into())), w, cx);
+                assert_eq!(input.content, "whole");
+                input.set_read_only(true);
+                input.accessibility_edit(SetValue, Some(&Value("".into())), w, cx);
+                assert_eq!(input.content, "whole");
             })
             .unwrap();
     }

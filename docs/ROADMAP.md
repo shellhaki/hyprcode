@@ -91,13 +91,18 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   Done when: problems found are listed in this file as tasks.
   Started 2026-12-30 in a private copy of this repo: Claude Code on the release email (1.5), Codex on the old name in `docs/`. Both start, run side by side and ask for approval. Neither task is finished yet.
   Problems found so far:
-  - [ ] **Approval pop-up hides the command.** The card in the corner has an "Allow" button but only says "Allow Bash?". Show the command there too (`crates/monocode-gpui/src/notifications/approvals.rs`). In Lanes the strip already shows the command and answers it; the other layouts still have this problem.
-  - [ ] **Claude approvals show raw JSON.** The card prints `{"command": "..."}` with escaped quotes. Show the command itself and its description, as the Codex card does.
+  - [x] **Approval pop-up hid the command.** The corner card now previews the command or file, escapes hidden characters and shortens long text at a character boundary.
+  - [x] **Claude approvals showed raw JSON.** Simple requests show the value and description. Extra fields keep the complete JSON visible.
   - [ ] **Codex asks before reading a file.** In "Supervised" every `cat` needs a click, and Codex has no "Allow for this session" (`can_remember` in `crates/monocode-core/src/provider.rs`).
-  - [ ] **Waiting command shown as run.** The chat says "Ran 2 commands" while the first one still waits for approval.
+  - [x] **Waiting command shown as run.** Pending work now says “Waiting for approval” until the request is answered.
   - [ ] **Model search misses other agents.** Searching "sonnet" in the model picker on a Codex chat says "No matching models". Search all agents (`crates/monocode-gpui/src/pickers.rs`).
   - [ ] **Agent icons need a mouse.** The icons in the model picker cannot be reached with the keyboard.
-  - [ ] **Model name changes after sending.** "Opus 5.6 High" becomes `claude-opus-5-6`, and the effort disappears.
+  - [x] **Model name changed after sending.** Match the resolved Claude ID to the catalog alias so “Opus 5.6 High” keeps its name and effort.
+  - [x] **High processor use during work and approvals.** Decorative loops share a clock capped at about 12 frames per second. They rest when hidden, waiting for input or using Reduce Motion. Simulated redraw counts cover working, waiting and idle. Live CPU measurements still need a release build.
+  - [x] **Cached controls vanished from accessibility.** GPUI rebuilds accessible nodes and handlers while assistive technology is active.
+  - [x] **Composer ignored accessibility edits.** The composer now handles SetValue and ReplaceSelectedText through the normal editing path.
+  - [ ] **Check macOS dictation end to end.** The pinned `accesskit_macos` 0.26.3 adapter forwards AXValue but has no explicit AXSelectedText setter. Verify native selected-text replacement with a dictation client.
+  - [x] **Segmented controls had no press action.** All Settings segments now expose a button and invoke the same change handler for an accessibility press and a click.
 - [ ] **3.2 Workers on different agents.** An orchestrator plan can name an agent and model per task.
   Done when: one plan runs a Claude worker and a Codex worker, and old plans without the fields still load. **Plan first.**
 - [ ] **3.3 Shared project context.** A short, editable note that every agent in a project receives, plus reports from finished workers.
@@ -126,6 +131,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
 
 - [ ] **3.10 A first screen of our own.** With no chats, the app still looks like MonoCode. Show Lanes from the first second: empty lanes, each with an agent you can pick.
   Done when: a new install with no chats cannot be mistaken for MonoCode, a person can open a project and start two agents from that screen, and the text is right when no project is open.
+  - [x] **Paste an image on the first screen.** Stage the picture with the draft and move it into the chat when Send creates the session.
 
 ## Phase 4: after v0.1
 
@@ -201,7 +207,7 @@ themselves, and HyprCode only has to show it well.
 
 Each one needs a plan before any code. Build them in this order.
 
-- [ ] **5.1 The toolbox.** Plan approved 2026-12-30: `docs/plans/5.1-toolbox.md`. Steps 1 to 9 of 10 are built. Turn the visual bridge into one built-in server that can hold many tools. Each tool has a switch in Settings and a permission: always, ask, or never.
+- [x] **5.1 The toolbox.** Plan approved 2026-12-30: `docs/plans/5.1-toolbox.md`. The owner verified all six `send_file` cases on 2026-12-31. Claude and Codex passed Always, Never and Ask, with both Ask answers after more than six minutes. Turn the visual bridge into one built-in server that can hold many tools. Each tool has a switch in Settings and a permission: always, ask, or never.
   Keep `monocode_visual` working. A tool must know which session called it, stop when that session stops, and never run without a live turn.
   Safety: the permission check is in the app, not in the agent, because some agents skip their own prompts in "Full access".
   Done when: one small new tool, "send a file to the chat", works from Claude and from Codex, asks when set to ask, and is refused when set to never.

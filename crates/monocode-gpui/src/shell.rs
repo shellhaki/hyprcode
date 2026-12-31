@@ -1521,23 +1521,18 @@ impl Shell {
         if focused || session.summary.archived {
             self.unseen_finished.remove(&id);
         }
-        let state = if busy {
+        let state = if session.needs_approval() {
+            MarkState::Attention
+        } else if busy {
             MarkState::Working
         } else if self.unseen_finished.contains(&id) {
             MarkState::Done
         } else {
             MarkState::Idle
         };
-        // A blocked turn is still busy, but the tab asks for attention first.
-        let attention = session.needs_approval();
-        let tab_state = if attention {
-            MarkState::Attention
-        } else {
-            state
-        };
         let provider = session.summary.provider.clone();
         self.session_marks[&id].update(cx, |mark, cx| mark.set(&provider, state, cx));
-        self.tab_marks[&id].update(cx, |mark, cx| mark.set(&provider, tab_state, cx));
+        self.tab_marks[&id].update(cx, |mark, cx| mark.set(&provider, state, cx));
     }
     fn toggle_archive(&mut self, id: i64, cx: &mut Context<Self>) {
         if !self.archiving.insert(id) {
@@ -4656,22 +4651,35 @@ impl Shell {
         }
         let navigation_revision = self.navigation_revision;
         let kind = choice.kind;
-        let draft = starter
-            .as_ref()
-            .map(|s| s.draft.read(cx).starter_settings());
+        let draft = starter.as_ref().map(|s| {
+            let draft = s.draft.read(cx);
+            (
+                draft.starter_settings(),
+                draft.attachments.clone(),
+                draft.staged_images.clone(),
+            )
+        });
         let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx);
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();
             let worktree_cwd = copy.as_ref().map(|f| f.path.clone());
             async move {
                 let store = locked(&store)?;
-                let Some(mut settings) = draft else {
-                    return defaults.create(&store, &cwd, worktree_cwd);
+                let Some((mut settings, paths, staged)) = draft else {
+                    return defaults
+                        .create(&store, &cwd, worktree_cwd)
+                        .map(|(summary, settings)| (summary, settings, Vec::new()));
                 };
                 let summary = store.create(kind.id(), &cwd)?;
                 settings.worktree_cwd = worktree_cwd;
                 store.save_agent_settings(summary.id, &settings)?;
-                Ok((summary, settings))
+                let paths = store.adopt_attachments(
+                    summary.id,
+                    &crate::quick_composer::paste_staging_dir(),
+                    paths,
+                    &staged,
+                )?;
+                Ok((summary, settings, paths))
             }
         });
         let previous = self.new_tab_task.take();
@@ -4685,7 +4693,7 @@ impl Shell {
                     this.pending_project_blanks.remove(&blank_key);
                 }
                 match result {
-                    Ok((summary, settings)) => {
+                    Ok((summary, settings, paths)) => {
                         let id = summary.id;
                         this.add(summary, cx);
                         if let Some(folder) = &folder {
@@ -4699,6 +4707,9 @@ impl Shell {
                         }
                         this.seed_worktree(id, copy.as_ref(), cx);
                         if let Some(submission) = starter {
+                            submission
+                                .draft
+                                .update(cx, |draft, _| draft.attachments = paths);
                             this.start_lane(submission, id, settings, cx);
                         } else if let Some(view) = this.sessions.get(&id) {
                             view.update(cx, |view, cx| view.seed_new_settings(settings, cx));

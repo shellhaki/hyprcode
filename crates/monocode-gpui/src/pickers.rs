@@ -13,6 +13,7 @@ use monocode_core::provider::{self, Kind};
 pub(crate) const CLAUDE_MODELS: &[(&str, &str)] = &[
     ("claude-sonnet-5", "Claude Sonnet 5"),
     ("claude-opus-5", "Claude Opus 5"),
+    ("claude-opus-5-6", "Opus 5.6"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
     ("claude-fable-5", "Claude Fable 5"),
     ("claude-opus-4-6", "Opus 4.6"),

@@ -85,7 +85,7 @@ impl Conversation {
                 d.child(div().h(px(20.)).flex().items_center().child(step_mark(
                     task.status,
                     MAX_STEPS,
-                    true,
+                    !self.needs_approval(),
                 )))
             })
             .child(
@@ -118,7 +118,7 @@ impl Conversation {
             .max_h(px(MAX_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(&self.task_steps.scroll)
-            .children(task_steps(list, true));
+            .children(task_steps(list, !self.needs_approval()));
         composer_shelf::shelf("task-steps-shelf")
             .child(
                 composer_shelf::frame(self.classic_layout)

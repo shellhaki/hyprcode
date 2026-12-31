@@ -13,11 +13,21 @@ pub(crate) enum InputKind {
     Question,
 }
 
+fn preview(detail: &str) -> String {
+    let mut chars = detail.chars();
+    let mut text: String = chars.by_ref().take(180).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingInput {
     pub request_id: String,
     pub kind: InputKind,
     pub label: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -236,6 +246,16 @@ impl Render for ApprovalNotices {
                                             .text_color(content(0.7))
                                             .child(input.label.clone()),
                                     )
+                                    .when_some(input.detail.as_ref(), |card, detail| {
+                                        card.child(
+                                            div()
+                                                .font_family(crate::fonts::mono())
+                                                .text_size(px(12.))
+                                                .line_height(px(17.))
+                                                .line_clamp(3)
+                                                .child(preview(detail)),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .text_size(px(11.))
@@ -308,5 +328,15 @@ impl Render for ApprovalNotices {
                             })
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn preview_shortens_on_character_boundaries() {
+        assert_eq!(super::preview("README.md"), "README.md");
+        let long = "🙂".repeat(180);
+        assert_eq!(super::preview(&format!("{long}x")), format!("{long}…"));
     }
 }

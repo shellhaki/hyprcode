@@ -84,8 +84,7 @@ impl Arcade {
     }
     fn tick(&mut self, reduced: bool) {
         let now = Instant::now();
-        if now.duration_since(self.last) < Duration::from_millis(33) && !self.frame.cells.is_empty()
-        {
+        if now.duration_since(self.last) < crate::pulse::TICK && !self.frame.cells.is_empty() {
             return;
         }
         if !self.playing && now.duration_since(self.switched) > Duration::from_secs(16) {
@@ -137,10 +136,15 @@ impl Focusable for Arcade {
 }
 impl Render for Arcade {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.tick(cx.reduce_motion());
-        // The engine steps at most every 33ms, so repaint on the shared 30fps
-        // clock. A game in play keeps running under reduced motion.
-        if !crate::pulse::request(crate::pulse::Rate::Smooth, window, cx) && self.playing {
+        if window.is_visible()
+            && (!cx.reduce_motion() || self.playing || self.frame.cells.is_empty())
+        {
+            self.tick(cx.reduce_motion());
+        }
+        if !crate::pulse::request(crate::pulse::Rate::Smooth, window, cx)
+            && self.playing
+            && window.is_visible()
+        {
             window.request_animation_frame();
         }
         let frame = self.frame.clone();

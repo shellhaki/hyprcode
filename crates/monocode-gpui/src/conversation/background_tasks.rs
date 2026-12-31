@@ -64,6 +64,7 @@ impl Conversation {
             format!("{count} tasks running in background")
         };
         let agent = Kind::from_id(&self.summary.provider).label();
+        let animate = !self.needs_approval();
         let header = div()
             .id("background-tasks-header")
             .debug_selector(|| "background-tasks-header".into())
@@ -86,10 +87,16 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::session_mark::spinner(
-                        "background-tasks-spinner",
-                        crate::pulse::Rate::Half,
-                    )),
+                    .map(|d| {
+                        if animate {
+                            d.child(crate::session_mark::spinner(
+                                "background-tasks-spinner",
+                                crate::pulse::Rate::Half,
+                            ))
+                        } else {
+                            d.child(crate::session_mark::spinner_at(0.))
+                        }
+                    }),
             )
             .child(
                 div()
@@ -116,7 +123,7 @@ impl Conversation {
                         format!("{agent} continues when they finish")
                     }),
             )
-            .when_some(single, |d, task| d.child(live_clock(task)))
+            .when_some(single, |d, task| d.child(live_clock(task, animate)))
             .when(collapsible, |d| {
                 d.child(
                     div()
@@ -143,7 +150,7 @@ impl Conversation {
             .max_h(px(ROW_HEIGHT * VISIBLE_ROWS))
             .overflow_y_scroll()
             .children(tasks.iter().map(|task| {
-                let row = background_row(task);
+                let row = background_row(task, animate);
                 self.background.motion.row(&task.id, row, row_width, window)
             }));
         let card = composer_shelf::card("background-tasks-card", self.classic_layout)
@@ -158,7 +165,7 @@ impl Conversation {
     }
 }
 
-fn background_row(task: &BackgroundTask) -> gpui::Stateful<gpui::Div> {
+fn background_row(task: &BackgroundTask, animate: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(format!("background-{}", task.id)))
         .debug_selector({
@@ -208,12 +215,21 @@ fn background_row(task: &BackgroundTask) -> gpui::Stateful<gpui::Div> {
                     )
                 }),
         )
-        .child(live_clock(task))
+        .child(live_clock(task, animate))
 }
 
 /// Elapsed time beside a breathing green dot.
-fn live_clock(task: &BackgroundTask) -> impl IntoElement {
+fn live_clock(task: &BackgroundTask, animate: bool) -> AnyElement {
     let started_at = task.started_at;
+    if !animate {
+        return div()
+            .text_size(px(11.))
+            .text_color(content(0.45))
+            .child(elapsed(
+                monocode_core::time::now_ms().saturating_sub(started_at),
+            ))
+            .into_any_element();
+    }
     crate::pulse::looping(
         SharedString::from(format!("background-clock-{}", task.id)),
         std::time::Duration::from_millis(2_000),
@@ -251,6 +267,7 @@ fn live_clock(task: &BackgroundTask) -> impl IntoElement {
                 )
         },
     )
+    .into_any_element()
 }
 
 fn first_line(command: &str) -> &str {

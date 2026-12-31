@@ -820,7 +820,7 @@ fn link_line(link: Link, status: Status, index: usize) -> AnyElement {
     }
 }
 
-/// Turning while it works, hopping while it waits for an answer.
+/// Only working lanes animate.
 fn status_mark(status: Status, provider: &str, key: usize) -> AnyElement {
     match status {
         Status::Working => step_mark(TaskStatus::InProgress, key, true),
@@ -831,23 +831,8 @@ fn status_mark(status: Status, provider: &str, key: usize) -> AnyElement {
         Status::Failed => icon("alert-circle", 16.)
             .text_color(crate::theme::signal(RED))
             .into_any_element(),
-        Status::Waiting => div()
-            .size(px(16.))
-            .flex_shrink_0()
-            .child(looping(
-                ("lane-hop", key),
-                Duration::from_millis(4000),
-                Rate::Smooth,
-                |phase| {
-                    // Two quick hops, then a long rest.
-                    let hop = (phase * 6.).min(1.);
-                    let height = (hop * 2. * std::f32::consts::PI).sin().abs() * 4.;
-                    div()
-                        .relative()
-                        .top(px(-height))
-                        .child(icon("alert-circle", 16.).text_color(crate::theme::signal(AMBER)))
-                },
-            ))
+        Status::Waiting => icon("alert-circle", 16.)
+            .text_color(crate::theme::signal(AMBER))
             .into_any_element(),
         Status::Idle => provider_icon(provider, 16.).into_any_element(),
     }
@@ -2350,6 +2335,38 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn starter_pastes_an_image_without_creating_a_chat(cx: &mut gpui::TestAppContext) {
+        let window = fresh(cx, "/missing/lanes", vec![Kind::Claude]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, w, cx| {
+                let image = gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    include_bytes!("../../assets/monocode.png").to_vec(),
+                );
+                cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+                w.focus(&shell.starter_input(cx).unwrap().focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        });
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let draft = shell.starters().unwrap().draft.read(cx);
+                assert_eq!(draft.staged_images.len(), 1);
+                assert_eq!(draft.staged_images, draft.attachments);
+                assert!(draft.starter_ready(cx));
+                assert!(locked(&shell.store).unwrap().sessions().unwrap().is_empty());
+                std::fs::remove_file(&draft.staged_images[0]).unwrap();
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn switching_moves_one_draft_and_sends_once(cx: &mut gpui::TestAppContext) {
         let window = fresh(cx, "/missing/lanes", vec![Kind::Codex, Kind::Omp]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -2447,6 +2464,41 @@ pub(super) mod tests {
         ids.iter().map(|id| TitleTab::Session(*id)).collect()
     }
 
+    #[gpui::test]
+    fn lane_redraws_while_working_waiting_and_idle(cx: &mut gpui::TestAppContext) {
+        struct Mark(Status, usize);
+        impl gpui::Render for Mark {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                self.1 += 1;
+                status_mark(self.0, "claude", 1)
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let (view, cx) = cx.add_window_view(|_, _| Mark(Status::Idle, 0));
+        for state in [Status::Working, Status::Waiting, Status::Idle] {
+            view.update(cx, |v, cx| {
+                v.0 = state;
+                cx.notify()
+            });
+            cx.run_until_parked();
+            // Drain a final tick requested before changing state.
+            cx.executor().advance_clock(crate::pulse::TICK);
+            cx.run_until_parked();
+            let before = view.read_with(cx, |v, _| v.1);
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            let count = view.read_with(cx, |v, _| v.1) - before;
+            if state == Status::Working {
+                assert!((1..=24).contains(&count), "{count}");
+            } else {
+                assert_eq!(count, 0);
+            }
+        }
+    }
     #[test]
     fn strips_put_waiting_agents_first_but_keep_tab_order() {
         let all: Vec<_> = tabs(&[1, 2, 3, 4, 5])

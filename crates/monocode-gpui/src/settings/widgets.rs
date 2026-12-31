@@ -411,7 +411,7 @@ impl SettingsView {
     ) -> AnyElement {
         div()
             .id(SharedString::from(format!("segmented-{id}")))
-            .role(Role::RadioGroup)
+            .role(Role::Group)
             .aria_label(label)
             .grid()
             .grid_cols(options.len() as u16)
@@ -429,7 +429,14 @@ impl SettingsView {
                 div()
                     .id(SharedString::from(format!("segmented-{id}-{option}")))
                     .debug_selector(move || format!("settings-{id}-{option}"))
-                    .role(Role::RadioButton)
+                    .role(Role::Button)
+                    .on_a11y_action(gpui::AccessibleAction::Click, {
+                        let settings = cx.entity().downgrade();
+                        let change = change.clone();
+                        move |_, _, cx| {
+                            let _ = settings.update(cx, |this, cx| change(this, option, cx));
+                        }
+                    })
                     .aria_label(format!("{label}: {text}"))
                     .focusable()
                     .tab_stop(true)

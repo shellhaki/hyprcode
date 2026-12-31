@@ -160,7 +160,8 @@ pub(crate) struct Conversation {
     task_steps: task_steps::TaskSteps,
     subagents: Vec<subagents::Subagent>,
     changes: changes_shelf::ChangesShelf,
-    attachments: Vec<std::path::PathBuf>,
+    pub(crate) attachments: Vec<std::path::PathBuf>,
+    pub(crate) staged_images: Vec<std::path::PathBuf>,
     pending_attachments: Vec<std::path::PathBuf>,
     attachment_photos: std::collections::HashMap<
         std::path::PathBuf,
@@ -276,23 +277,45 @@ pub(crate) struct Request {
 }
 
 /// Some agents send their request as JSON. Its command or file says it better.
-/// The flag is false when the JSON holds more than what is returned.
+/// Only allow a quick decision on a recognized request.
 fn request_detail(detail: &str) -> (String, bool) {
-    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(detail) else {
-        return (detail.trim().to_owned(), !detail.trim().is_empty());
-    };
-    let shown = ["command", "file_path", "path", "url"]
-        .into_iter()
-        .find_map(|key| Some((key, fields.get(key)?.as_str()?)));
-    match shown {
-        Some((key, text)) => {
-            let complete = fields
-                .keys()
-                .all(|k| k == key || matches!(k.as_str(), "description" | "timeout"));
-            (text.to_owned(), complete)
+    fn visible(value: &str, json: bool) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for c in value.chars() {
+            if monocode_core::toolbox::hidden_char(c) && !(json && matches!(c, '\n' | '\r' | '\t'))
+            {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            } else {
+                out.push(c);
+            }
         }
-        None => (detail.trim().to_owned(), true),
+        out
     }
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(detail) else {
+        return (visible(detail, false), !detail.trim().is_empty());
+    };
+    let description = fields.remove("description");
+    if fields.len() == 1
+        && let Some(value) = ["command", "file_path", "path", "url"]
+            .iter()
+            .find_map(|key| fields.get(*key)?.as_str())
+        && !value.trim().is_empty()
+        && description.as_ref().is_none_or(|d| d.is_string())
+    {
+        let mut text = visible(value, false);
+        if let Some(description) = description
+            .as_ref()
+            .and_then(|d| d.as_str())
+            .filter(|d| !d.is_empty())
+        {
+            text.push('\n');
+            text.push_str(&visible(description, false));
+        }
+        return (text, true);
+    }
+    // JSON already escapes control characters inside strings. Keep its layout.
+    (visible(detail.trim(), true), false)
 }
 #[test]
 fn a_request_is_complete_only_when_nothing_is_left_out() {
@@ -300,12 +323,24 @@ fn a_request_is_complete_only_when_nothing_is_left_out() {
     assert_eq!(ask("git status"), ("git status".into(), true));
     assert_eq!(
         ask(r#"{"command":"ls","description":"List files"}"#),
-        ("ls".into(), true)
+        ("ls\nList files".into(), true)
     );
     // An edit's new text, or a flag that lifts the sandbox, must be seen first.
     assert!(!ask(r#"{"file_path":"a.rs","new_string":"x"}"#).1);
     assert!(!ask(r#"{"command":"ls","dangerouslyDisableSandbox":true}"#).1);
     assert!(!ask("").1);
+    assert_eq!(ask(r#"{"path":"README.md"}"#), ("README.md".into(), true));
+    assert_eq!(
+        ask(r#"{"command":"echo \"ok\"\n\u202E"}"#).0,
+        r#"echo "ok"\u000A\u202E"#
+    );
+    for json in [
+        r#"{"command":"ls","timeout":10}"#,
+        r#"{"path":"a","description":false}"#,
+        r#"{"path":"a","command":"b"}"#,
+    ] {
+        assert_eq!(ask(json), (json.to_owned(), false));
+    }
 }
 impl Conversation {
     /// Seed workspace metadata before an unloaded blank can render or submit.
@@ -416,10 +451,8 @@ impl Conversation {
     pub(crate) fn preview(&self, done: bool) -> AnyElement {
         let kind = Kind::from_id(&self.summary.provider);
         let model = self.resolved_model.as_deref().or(self.model.as_deref());
-        let name = self
-            .catalog
-            .iter()
-            .find(|entry| Some(entry.id.as_str()) == model)
+        let name = model
+            .and_then(|id| self.catalog_model(id))
             .map(|entry| model_display_name(kind, &entry.id, &entry.name))
             .unwrap_or_else(|| model_name(kind, model));
         let cwd = self
@@ -684,6 +717,7 @@ impl Conversation {
             subagents: Vec::new(),
             changes: Default::default(),
             attachments: Vec::new(),
+            staged_images: Vec::new(),
             pending_attachments: Vec::new(),
             attachment_photos: Default::default(),
             attaching: false,
@@ -953,6 +987,7 @@ impl Conversation {
         settings: Settings,
         cx: &mut Context<Self>,
     ) {
+        self.staged_images.clear();
         let prompt = self.input.read(cx).content.to_string();
         target.update(cx, |view, cx| {
             view.attachments = std::mem::take(&mut self.attachments);
@@ -1439,10 +1474,9 @@ impl Conversation {
                         }
                         if let Some(model) = update.model {
                             turn_model_id = Some(model.clone());
-                            let name: SharedString = this
-                                .catalog
-                                .iter()
-                                .find(|entry| source_selected && entry.id == model)
+                            let name: SharedString = source_selected
+                                .then(|| this.catalog_model(&model))
+                                .flatten()
                                 .map(|entry| {
                                     let name = model_display_name(
                                         Kind::from_id(&source_provider),
@@ -2085,9 +2119,16 @@ impl Conversation {
         })
         .detach();
     }
+    fn catalog_model(&self, id: &str) -> Option<&Model> {
+        self.catalog.iter().find(|m| m.id == id).or_else(|| {
+            self.catalog
+                .iter()
+                .find(|m| m.alias_target.as_deref() == Some(id))
+        })
+    }
     fn model_info(&self) -> Option<&Model> {
         match self.model.as_deref().or(self.resolved_model.as_deref()) {
-            Some(id) => self.catalog.iter().find(|m| m.id == id),
+            Some(id) => self.catalog_model(id),
             None => self
                 .catalog
                 .iter()
@@ -2916,7 +2957,8 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::composer_runner::Runner>> {
         // A Mono already signs its turns with its own mascot.
-        if self.settings.mono.is_some()
+        if self.needs_approval()
+            || self.settings.mono.is_some()
             || cx
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| !p.composer_mascot)
@@ -3059,7 +3101,7 @@ impl Conversation {
                     .id("composer-box")
                     .debug_selector(|| "composer-box".into())
                     .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                        if this.starter_agents.is_none() && this.paste_attachments(cx) {
+                        if this.paste_attachments(cx) {
                             cx.stop_propagation();
                         }
                     }))
@@ -3972,6 +4014,15 @@ impl Render for Conversation {
         if self.starter_agents.is_some() {
             return self.composer(window, cx);
         }
+        let waiting = if !self.approvals.is_empty() {
+            Some("Waiting for approval")
+        } else if !self.questions.is_empty() {
+            Some("Waiting for your answer")
+        } else {
+            None
+        };
+        self.transcript
+            .update(cx, |view, cx| view.set_waiting(waiting, cx));
         if self._input_focus.is_none() {
             let focus = self.input.focus_handle(cx);
             self._input_focus = Some([
@@ -4321,6 +4372,30 @@ mod menu_tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    fn resolved_claude_alias_keeps_its_label_and_effort(cx: &mut TestAppContext) {
+        conversation(cx)
+            .update(cx, |view, _, _| {
+                view.summary.provider = "claude".into();
+                view.catalog = vec![Model {
+                    alias_target: Some("claude-opus-5-6".into()),
+                    id: "opus".into(),
+                    name: "Claude Opus 5.6".into(),
+                    efforts: vec!["high".into()],
+                    default_effort: Some("high".into()),
+                    fast: false,
+                    thinking: false,
+                    default: true,
+                    tiers: vec![],
+                    controls: vec![],
+                }];
+                view.model = None;
+                view.resolved_model = Some("claude-opus-5-6".into());
+                assert_eq!(view.model_label(), "Opus 5.6");
+                assert_eq!(view.trigger_effort_label().as_deref(), Some("High"));
+            })
+            .unwrap();
+    }
     #[gpui::test]
     fn composer_labels_use_the_saved_model_effort_and_the_catalog_default(cx: &mut TestAppContext) {
         let window = conversation(cx);

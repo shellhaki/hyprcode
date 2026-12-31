@@ -100,11 +100,14 @@ impl Shell {
         let shown = agents.len() >= LIVE_AGENT_MIN;
         self.live_marks
             .retain(|id, _| shown && agents.iter().any(|a| a.id == *id && !a.done));
-        let ticking = shown && agents.iter().any(|a| !a.done && a.started_at.is_some());
+        let ticking = shown
+            && agents
+                .iter()
+                .any(|a| !a.done && !a.needs_approval && a.started_at.is_some());
         let now = monocode_core::time::now_ms();
         self.live_next_change = agents
             .iter()
-            .filter(|a| !a.done)
+            .filter(|a| !a.done && !a.needs_approval)
             .filter_map(|a| a.started_at)
             .map(|at| next_label_change(now.saturating_sub(at)))
             .min()

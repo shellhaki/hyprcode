@@ -30,3 +30,9 @@ Unknown fields and invalid options produce errors instead of being ignored.
 Orchestration workers keep their existing scoped `control` workflow and do not receive this app access.
 
 Return to the [README](../README.md) for a quick start.
+
+## Add a built-in tool
+
+1. Add one entry to `TOOLS` in `crates/monocode-core/src/toolbox.rs`. Follow `send_file` for the name, Settings text, agent description and input schema. Pick the kind and initial permission. Use Ask for changes. The table supplies both the agent listing and Settings.
+2. In `crates/monocode-gpui/src/runtime/tools.rs`, add a match arm in `run` and one function. Validate the input against the chat folder, update the transcript and return the first changed row and the JSON reply. The bridge checks the live turn and permission before dispatch. The runtime saves the row before replying.
+3. Add a test alongside `send_file_checks_metadata_and_keeps_the_requested_name`. Check the row and reply for valid input and verify that invalid input leaves the chat unchanged.

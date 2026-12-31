@@ -432,7 +432,8 @@ fn agent(
 ) -> AnyElement {
     let name = run.display_name();
     let failed = matches!(call.state, ToolState::Failed | ToolState::Cancelled);
-    let active = view.streaming
+    let active = view.waiting.is_none()
+        && view.streaming
         && call.state == ToolState::Running
         && view
             .source

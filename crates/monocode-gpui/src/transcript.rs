@@ -724,6 +724,7 @@ pub(crate) struct TranscriptView {
     messages: Vec<Message>,
     rows: Vec<UiRow>,
     streaming: bool,
+    waiting: Option<&'static str>,
     perf_scroll: perf_scroll::PerfScroll,
     chat_layout: bool,
     anchor_prompts: bool,
@@ -1214,7 +1215,9 @@ impl TranscriptView {
         let group = self.mono_group_start(latest);
         Some((
             group,
-            if typing {
+            if let Some(waiting) = self.waiting {
+                waiting.to_owned()
+            } else if typing {
                 "Typing…".into()
             } else {
                 mono_work_label(&self.source, group)
@@ -1270,7 +1273,7 @@ impl TranscriptView {
                             .flex_1()
                             .truncate()
                             .hover(|s| s.opacity(0.7))
-                            .child(if cx.reduce_motion() {
+                            .child(if cx.reduce_motion() || self.waiting.is_some() {
                                 div().child(label).into_any_element()
                             } else {
                                 crate::activity::shimmer(
@@ -2502,6 +2505,7 @@ impl TranscriptView {
             messages: Vec::new(),
             rows: Vec::new(),
             streaming: false,
+            waiting: None,
             perf_scroll: Default::default(),
             chat_layout: true,
             anchor_prompts: true,
@@ -2655,6 +2659,12 @@ impl TranscriptView {
         cx.notify();
     }
 
+    pub(crate) fn set_waiting(&mut self, waiting: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            self.rebuild(self.live_start.min(self.source.len()), cx);
+        }
+    }
     pub(crate) fn streaming(&mut self, streaming: bool, cx: &mut Context<Self>) {
         if self.streaming == streaming {
             return;
@@ -2696,7 +2706,11 @@ impl TranscriptView {
                         .update(cx, |this, cx| {
                             // The working time redraws the whole transcript;
                             // skip it while the tab or the app is out of view.
-                            if this.streaming && this.visible && crate::pulse::app_active(cx) {
+                            if this.streaming
+                                && this.waiting.is_none()
+                                && this.visible
+                                && crate::pulse::app_active(cx)
+                            {
                                 cx.notify_paint();
                             }
                             this.streaming
@@ -3436,7 +3450,18 @@ impl TranscriptView {
                 && phase.is_some_and(|group| group.start == at)
             {
                 let group = phase.unwrap();
-                let (title, icon) = if group.calls.is_empty() {
+                let pending = self.waiting.filter(|_| {
+                    self.streaming
+                        && group.start >= self.live_start
+                        && (active
+                            || group
+                                .calls
+                                .iter()
+                                .any(|call| call.state == ToolState::Running))
+                });
+                let (title, icon) = if let Some(label) = pending {
+                    (label.to_owned(), "terminal")
+                } else if group.calls.is_empty() {
                     (if active { "Thinking…" } else { "Thought" }.into(), "minus")
                 } else {
                     crate::activity::summary(&group.calls, active)
@@ -4291,7 +4316,7 @@ impl TranscriptView {
         merged
     }
     fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.visible || cx.reduce_motion() || self.frame_scheduled {
+        if !self.visible || !window.is_visible() || cx.reduce_motion() || self.frame_scheduled {
             return;
         }
         let now = Instant::now();
@@ -5006,7 +5031,7 @@ impl TranscriptView {
                         })
                     })
                     .child(div().min_w_0().flex_1().truncate().child(
-                        if live && !cx.reduce_motion() {
+                        if live && self.waiting.is_none() && !cx.reduce_motion() {
                             crate::activity::shimmer(
                                 title,
                                 self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
@@ -5046,7 +5071,7 @@ impl TranscriptView {
                     .entry(group)
                     .or_insert_with(|| cx.new(|_| crate::phase_tile::PhaseTile::new(group)))
                     .clone();
-                let spinning = active && !cx.reduce_motion();
+                let spinning = active && self.waiting.is_none() && !cx.reduce_motion();
                 // A running phase keeps its spinner unless pointed at.
                 phase_tile.update(cx, |tile, cx| {
                     tile.set(
@@ -5083,16 +5108,14 @@ impl TranscriptView {
                                 .flex_shrink_0(),
                         ),
                     )
-                    .child(div().min_w_0().flex_1().truncate().child(
-                        if active && !cx.reduce_motion() {
-                            crate::activity::shimmer(
-                                title,
-                                self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
-                            )
-                        } else {
-                            div().child(title).into_any_element()
-                        },
-                    ))
+                    .child(div().min_w_0().flex_1().truncate().child(if spinning {
+                        crate::activity::shimmer(
+                            title,
+                            self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                        )
+                    } else {
+                        div().child(title).into_any_element()
+                    }))
                     .hover(|s| s.text_color(content(0.8)))
                     .on_hover({
                         let tile = phase_tile.clone();
@@ -5116,8 +5139,10 @@ impl TranscriptView {
                 // until whatever comes next arrives, so the hand-off to the
                 // group header never drops the loader.
                 let tiled = group.is_none() && !call.is_milestone() && call.panel().is_none();
-                let loading =
-                    tiled && (call.state == ToolState::Running || live) && !cx.reduce_motion();
+                let loading = tiled
+                    && self.waiting.is_none()
+                    && (call.state == ToolState::Running || live)
+                    && !cx.reduce_motion();
                 div()
                     .relative()
                     .w_full()

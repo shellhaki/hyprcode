@@ -82,7 +82,7 @@ impl TranscriptView {
         }
         let identity = scope.map_or_else(|| start.to_string(), |scope| format!("{start}:{scope}"));
         if tool.is_milestone() {
-            let running = tool.state == ToolState::Running;
+            let running = self.waiting.is_none() && tool.state == ToolState::Running;
             let failed = tool.state == ToolState::Failed;
             let label = tool.summary().0;
             return div()
@@ -175,7 +175,7 @@ impl TranscriptView {
             _ => format!("{action} {}", shown.target),
         };
         let state_label = match tool.state {
-            ToolState::Running => "Running",
+            ToolState::Running => self.waiting.unwrap_or("Running"),
             ToolState::Completed => "Completed",
             ToolState::Failed => "Failed",
             ToolState::Cancelled => "Cancelled",
@@ -244,6 +244,10 @@ impl TranscriptView {
             .line_height(px(20.))
             // React's activity rows are always bare: no status glyph, only
             // a failure stays marked. Monocode's own tools carry its logo.
+            .when(
+                tool.state == ToolState::Running && self.waiting.is_some(),
+                |d| d.child(state_label),
+            )
             .when(visual && !tiled, |d| {
                 d.child(crate::activity::glyph("hyprcode", 14.))
             })
@@ -861,6 +865,42 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn pending_commands_never_get_a_past_tense_header(cx: &mut TestAppContext) {
+        cx.new(|_| TranscriptView::new()).update(cx, |view, cx| {
+            view.streaming(true, cx);
+            view.work_folds.insert(1, true);
+            let row = |role: &str, text: String| Row {
+                role: role.into(),
+                text,
+                first: true,
+                sent_at: None,
+            };
+            let mut call = ToolCall::new("one", "Bash");
+            call.input = r#"{"command":"cargo build"}"#.into();
+            view.patch(
+                0,
+                vec![
+                    row("user", "Build".into()),
+                    row("tool", serde_json::to_string(&call).unwrap()),
+                    row("assistant", "Next".into()),
+                ],
+                cx,
+            );
+            view.set_waiting(Some("Waiting for approval"), cx);
+            assert!(
+                view.rows.iter().any(
+                    |r| matches!(&r.body,Body::Phase{title,..} if title=="Waiting for approval")
+                )
+            );
+            view.set_waiting(None, cx);
+            assert!(
+                !view.rows.iter().any(
+                    |r| matches!(&r.body,Body::Phase{title,..} if title=="Waiting for approval")
+                )
+            );
+        });
+    }
     #[gpui::test]
     fn a_lone_tool_call_gets_its_own_group_header(cx: &mut TestAppContext) {
         let view = cx.new(|_| TranscriptView::new());

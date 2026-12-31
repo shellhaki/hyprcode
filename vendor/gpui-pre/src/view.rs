@@ -538,6 +538,8 @@ fn prepaint_view(
                     && element_state.cache_key.content_mask == content_mask
                     && element_state.cache_key.text_style == text_style
                     && !window.dirty_views.contains(&entity_id)
+                    // Reused paint omits the nodes and action listeners rebuilt each frame.
+                    && !window.is_a11y_active()
                     && !window.refreshing
                 {
                     if crate::frame_stats::enabled() {

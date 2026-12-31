@@ -14,12 +14,14 @@ impl Conversation {
                 request_id: approval.id.clone(),
                 kind: InputKind::Approval,
                 label: approval.title.clone(),
+                detail: Some(request_detail(&approval.detail).0),
             })
             .chain(self.questions.iter().map(|(card, _)| {
                 let question = card.read(cx);
                 PendingInput {
                     request_id: question.id().to_owned(),
                     kind: InputKind::Question,
+                    detail: None,
                     label: question.notification_label().to_owned(),
                 }
             }))

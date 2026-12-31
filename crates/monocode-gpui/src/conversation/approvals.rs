@@ -33,6 +33,7 @@ impl Conversation {
         };
         let mut ink = shell_fill();
         ink.a = 1.;
+        let (detail, _) = super::request_detail(&approval.detail);
         let deny_id = approval.id.clone();
         let session_id = approval.id.clone();
         let allow_id = approval.id.clone();
@@ -91,12 +92,12 @@ impl Conversation {
                     )
                     .child(actions),
             )
-            .when(!approval.detail.is_empty(), |card| {
+            .when(!detail.is_empty(), |card| {
                 card.child(
                     div()
                         .id("approval-detail")
                         .role(Role::Label)
-                        .aria_label(approval.detail.clone())
+                        .aria_label(detail.clone())
                         .border_t_1()
                         .border_color(content(0.05))
                         .py_1()
@@ -106,7 +107,7 @@ impl Conversation {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(content(0.75))
-                        .child(approval.detail.clone()),
+                        .child(detail),
                 )
             });
         let card_width = (width.unwrap_or_default() - px(16.)).max(px(0.));
@@ -173,6 +174,33 @@ mod tests {
             detail: "git status --short".into(),
             can_remember,
         }
+    }
+
+    #[gpui::test]
+    fn local_notice_includes_the_request_without_changing_the_notification_title(
+        cx: &mut TestAppContext,
+    ) {
+        conversation(cx)
+            .update(cx, |view, _, cx| {
+                for (input, expected) in [
+                    (r#"{"path":"README.md"}"#, "README.md"),
+                    (
+                        r#"{"command":"echo \"ok\"","description":"Test"}"#,
+                        "echo \"ok\"\nTest",
+                    ),
+                    (r#"{"path":"a\u202Eb"}"#, r"a\u202Eb"),
+                ] {
+                    let mut approval = request("test", false);
+                    approval.detail = input.into();
+                    view.approvals.push_back(approval);
+                    let notice = view.pending_notification_inputs(cx).pop().unwrap();
+                    assert_eq!(notice.detail.as_deref(), Some(expected));
+                    assert_eq!(notice.label, "Run a command?");
+                    assert_eq!(view.first_request().unwrap().detail, expected);
+                    view.approvals.clear();
+                }
+            })
+            .unwrap();
     }
 
     #[gpui::test]

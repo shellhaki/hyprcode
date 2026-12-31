@@ -209,6 +209,7 @@ impl Conversation {
         let id = self.summary.id;
         let mut all = self.attachments.clone();
         let existing = all.len();
+        let starter = self.starter_agents.is_some();
         let work = cx.background_executor().spawn(async move {
             if all.len() + images.len() > monocode_core::composer::MAX_ATTACHMENTS
                 || images.iter().map(|i| i.bytes().len() as u64).sum::<u64>()
@@ -217,9 +218,13 @@ impl Conversation {
                 return Err("Attach up to 20 files totalling 20 MB.".to_owned());
             }
             // Kept with the conversation so deleting it removes them.
-            let root = locked(&store)?
-                .thread_attachments_dir(id)?
-                .unwrap_or_else(|| std::env::temp_dir().join("hyprcode-attachments"));
+            let root = if starter {
+                crate::quick_composer::paste_staging_dir()
+            } else {
+                locked(&store)?
+                    .thread_attachments_dir(id)?
+                    .unwrap_or_else(|| std::env::temp_dir().join("hyprcode-attachments"))
+            };
             std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
             for image in images {
                 let path = root.join(format!(
@@ -236,6 +241,9 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
+                if starter && let Ok(paths) = &result {
+                    this.staged_images.extend_from_slice(paths);
+                }
                 this.finish_attachment_read(result, cx);
             });
         })
@@ -358,7 +366,8 @@ impl Conversation {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if ix < this.attachments.len() {
-                                this.attachments.remove(ix);
+                                let path = this.attachments.remove(ix);
+                                this.staged_images.retain(|p| p != &path);
                                 cx.notify();
                             }
                         }));

@@ -565,8 +565,11 @@ impl TranscriptView {
         message_start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = live_label(action, step).to_owned();
-        let still = cx.reduce_motion();
+        let label = self
+            .waiting
+            .unwrap_or_else(|| live_label(action, step))
+            .to_owned();
+        let still = self.waiting.is_some() || cx.reduce_motion();
         div()
             .id(("git-live", message_start))
             .debug_selector(move || format!("git-live-{message_start}"))
