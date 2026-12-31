@@ -2,7 +2,9 @@
 name = "hyprcode"
 main = "worker.js"
 compatibility_date = "2026-12-01"
+# The old workers.dev address keeps working, because people already have it.
 workers_dev = true
+routes = [{ pattern = "hyprcode.tech", custom_domain = true }]
 send_metrics = false
 
 # Files in public/ are served as they are. Only these paths run worker.js.

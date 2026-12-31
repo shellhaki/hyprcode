@@ -75,7 +75,7 @@ The hares' eyes look around, and follow a pointer or finger.
 ### Install
 
 The first screen and Install use the same dark terminal in both themes. Keep
-`curl -fsSL https://hyprcode.apienvi.workers.dev/install | sh` on one line.
+`curl -fsSL https://hyprcode.tech/install | sh` on one line.
 On narrow screens the command scrolls behind a soft fade. The unselectable
 `$` prompt and Copy button stay in place. Copy takes only the command,
 announces “Copied” and shows a tick for two seconds. The short URL uses

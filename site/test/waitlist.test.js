@@ -139,14 +139,17 @@ test("emails new people once, with a link that takes them off the list", async (
   const link = mail.text.match(/https?:\S+/)[0];
   assert.ok(mail.html.includes(link) && mail.headers["List-Unsubscribe"] === `<${link}>`);
   assert.doesNotMatch(link, /lee|example\.com/);
+  // The local server answers under the real domain, so bring the link back to this computer.
+  const local = link.replace("https://hyprcode.tech", URL).replace("http://hyprcode.tech", URL);
+  assert.ok(local.startsWith(URL));
   const onList = () => saved().some(({ email }) => email === "lee@example.com");
 
-  assert.match(await (await fetch(link)).text(), /<button>Leave the list/);
+  assert.match(await (await fetch(local)).text(), /<button>Leave the list/);
   assert.ok(onList(), "opening the link must not remove anyone");
-  assert.equal((await fetch(link.slice(0, -4) + "AAAA", { method: "POST" })).status, 400);
+  assert.equal((await fetch(local.slice(0, -4) + "AAAA", { method: "POST" })).status, 400);
   assert.equal((await fetch(`${URL}/leave`, { method: "POST" })).status, 400);
   assert.ok(onList());
-  assert.equal((await fetch(link, { method: "POST" })).status, 200);
+  assert.equal((await fetch(local, { method: "POST" })).status, 200);
   assert.ok(!onList());
 });
 

@@ -1,7 +1,7 @@
 //! HyprCode's own web addresses. Menus and prompts read them from here.
 
 /// Change this when HyprCode has its own domain.
-pub const WEBSITE: &str = "https://hyprcode.apienvi.workers.dev";
+pub const WEBSITE: &str = "https://hyprcode.tech";
 
 /// The project HyprCode is built on, for the credit in About.
 pub const MONOCODE: &str = "https://github.com/hardbeat920/monocode";

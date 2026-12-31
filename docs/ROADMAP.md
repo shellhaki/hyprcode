@@ -59,7 +59,7 @@ Do not rebuild these. Found in the code on 2026-12-29; not yet tested by us.
 - [x] **1.3 "Tell me when it is out" form.** Needs 1.2. Stores an email address and nothing else.
   `site/worker.js` answers `POST /api/notify` and saves to a Cloudflare D1 table with one column. Run it with `npm run dev` in `site/`, and test it with `npm test` there.
   Done when: a valid address is saved once, a bad one shows an error, and repeats do not duplicate.
-- [ ] **1.4 Publish.** Needs 1.3. Live since 2026-12-29 at https://hyprcode.apienvi.workers.dev; only the domain is left.
+- [x] **1.4 Publish.** Needs 1.3. Live since 2026-12-29, at https://hyprcode.tech since 2026-12-31.
   Worker `hyprcode`, D1 database `hyprcode-waitlist`. New people get one hello email with a "leave the list" link, sent as `hyprcode@envisecrets.com` through Envi's Resend account, at most 50 a day (`site/mail.js`).
   When the owner has added the domain: turn on "Always Use HTTPS" for it, change `og:image` in `site/public/index.html`, and deploy. Keep `workers_dev = true`: links in emails already sent use that address.
   Done when: the domain loads over HTTPS and the form works there.
