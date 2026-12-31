@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::files::remote as remote_workspace;
 use serde::{Deserialize, Serialize};
@@ -359,7 +360,7 @@ pub fn pr_status(cwd: &Path) -> Result<Option<Pr>, String> {
     if remote_workspace::is_remote(cwd) {
         return remote_workspace::command("git_pr_status", json!({"cwd":cwd}));
     }
-    Ok(pr_status_for(&expand_home(cwd)))
+    pr_status_for(&expand_home(cwd))
 }
 
 /// The working copy's GitHub `owner/name`, via `gh` (Tauri's git_github_repo).
@@ -1003,10 +1004,259 @@ fn push_for(root: &Path) -> Result<(), String> {
     git_checked(root, &["push", "-u", &remote, "HEAD"])
 }
 
-fn pr_status_for(root: &Path) -> Option<Pr> {
-    let branch = git_branch(root)?;
-    let repo = github_repo_for(root).ok()?;
-    let head = github_pr_head_filter(&repo, &branch)?;
+#[derive(Clone, Debug)]
+pub struct PrCard {
+    pub pr: Pr,
+    pub checks: Option<PrChecks>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PrChecks {
+    pub repo: String,
+    pub commit: String,
+    pub jobs: Result<Vec<PrJob>, String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PrJob {
+    pub name: String,
+    pub result: &'static str,
+    pub url: String,
+}
+
+impl PrChecks {
+    pub fn summary(&self) -> String {
+        let Ok(jobs) = &self.jobs else {
+            return "Checks unavailable".into();
+        };
+        if jobs.is_empty() {
+            return "No checks reported".into();
+        }
+        [
+            "failed",
+            "timed out",
+            "cancelled",
+            "running",
+            "unknown",
+            "passed",
+            "skipped",
+            "neutral",
+        ]
+        .into_iter()
+        .filter_map(|label| {
+            let count = jobs.iter().filter(|job| job.result == label).count();
+            (count > 0).then(|| format!("{count} {label}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+fn parse_job(job: &serde_json::Value, fallback: &str) -> PrJob {
+    let field = |key: &str| job[key].as_str().filter(|s| !s.is_empty());
+    let name = field("name")
+        .or_else(|| field("context"))
+        .unwrap_or("Unnamed check");
+    let status = field("conclusion")
+        .or_else(|| field("state"))
+        .or_else(|| field("status"));
+    let result = match status.unwrap_or_default() {
+        "FAILURE" | "ERROR" | "STARTUP_FAILURE" => "failed",
+        "TIMED_OUT" => "timed out",
+        "CANCELLED" => "cancelled",
+        "PENDING" | "QUEUED" | "WAITING" | "IN_PROGRESS" | "REQUESTED" | "EXPECTED" => "running",
+        "SUCCESS" => "passed",
+        "SKIPPED" => "skipped",
+        "NEUTRAL" => "neutral",
+        _ => "unknown",
+    };
+    let url = field("detailsUrl")
+        .or_else(|| field("targetUrl"))
+        .filter(|value| url::Url::parse(value).is_ok_and(|u| u.scheme() == "https" && u.has_host()))
+        .unwrap_or(fallback);
+    PrJob {
+        name: name.into(),
+        result,
+        url: url.into(),
+    }
+}
+
+pub fn pr_card(cwd: &Path, branch: &str, cancel: &AtomicBool) -> Result<Option<PrCard>, String> {
+    if remote_workspace::is_remote(cwd) {
+        return pr_status(cwd).map(|pr| {
+            pr.filter(|p| p.state == "open")
+                .map(|pr| PrCard { pr, checks: None })
+        });
+    }
+    let root = expand_home(cwd);
+    if git_head_branch(&root).as_deref() != Some(branch) {
+        return Err("Git branch changed. Refresh Changes.".into());
+    }
+    let result = read_pr_card(branch, |args| {
+        let cmd = gh_command(&root, args)?;
+        read_gh(cmd, cancel, Duration::from_secs(15))
+    })?;
+    if git_head_branch(&root).as_deref() != Some(branch) {
+        return Err("Git branch changed. Refresh Changes.".into());
+    }
+    Ok(result)
+}
+
+fn read_pr_card(
+    branch: &str,
+    read: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<Option<PrCard>, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Head {
+        #[serde(flatten)]
+        pr: Pr,
+        head_ref_name: String,
+        head_repository_owner: Owner,
+        head_ref_oid: String,
+        status_check_rollup: Option<Vec<serde_json::Value>>,
+    }
+    #[derive(Deserialize)]
+    struct Owner {
+        login: String,
+    }
+    let repo = parse_repo(
+        &read(&["repo", "view", "--json", "nameWithOwner"])
+            .map_err(|e| format!("Repository lookup failed. {e}"))?,
+    )?;
+    let (owner, _) = split_github_repo(&repo)?;
+    let list = read(&[
+        "pr",
+        "list",
+        "--repo",
+        &repo,
+        "--head",
+        branch,
+        "--state",
+        "open",
+        "--limit",
+        "1",
+        "--json",
+        "number,title,url,state,headRepositoryOwner,headRefName,headRefOid",
+    ])
+    .map_err(|e| format!("Pull request lookup failed. {e}"))?;
+    let mut rows: Vec<Head> =
+        serde_json::from_str(&list).map_err(|_| "Invalid pull request list")?;
+    let Some(row) = rows.pop() else {
+        return Ok(None);
+    };
+    let mut pr = row.pr;
+    pr.state.make_ascii_lowercase();
+    let commit = row.head_ref_oid;
+    if pr.state != "open"
+        || pr.number <= 0
+        || row.head_ref_name != branch
+        || !row.head_repository_owner.login.eq_ignore_ascii_case(&owner)
+        || commit.len() != 40
+        || !commit.bytes().all(|c| c.is_ascii_hexdigit())
+        || !url::Url::parse(&pr.url).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.path()
+                    .eq_ignore_ascii_case(&format!("/{repo}/pull/{}", pr.number))
+        })
+    {
+        return Err("Pull request does not match this branch or repository.".into());
+    }
+    let jobs = read(&[
+        "pr",
+        "view",
+        &pr.number.to_string(),
+        "--repo",
+        &repo,
+        "--json",
+        "number,title,url,state,headRepositoryOwner,headRefName,headRefOid,statusCheckRollup",
+    ])
+    .map_err(|e| format!("Check lookup failed. {e}"))
+    .and_then(|data| {
+        let view: Head = serde_json::from_str(&data).map_err(|_| "Invalid check response")?;
+        if view.pr.number != pr.number
+            || view.pr.url != pr.url
+            || !view.pr.state.eq_ignore_ascii_case("open")
+            || !view
+                .head_repository_owner
+                .login
+                .eq_ignore_ascii_case(&owner)
+            || view.head_ref_name != branch
+            || view.head_ref_oid != commit
+        {
+            return Err("Pull request changed. Refresh checks.".into());
+        }
+        let jobs = view.status_check_rollup.ok_or("Missing check results")?;
+        Ok(jobs.iter().map(|job| parse_job(job, &pr.url)).collect())
+    });
+    Ok(Some(PrCard {
+        pr,
+        checks: Some(PrChecks { repo, commit, jobs }),
+    }))
+}
+
+fn read_gh(mut cmd: Command, cancel: &AtomicBool, timeout: Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::process::isolate(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| "Cannot start GitHub CLI (gh). Check its installation.")?;
+    let stdout = child.stdout.take().ok_or("Cannot read gh output")?;
+    let reader = std::thread::spawn(move || {
+        let mut data = String::new();
+        stdout.take(LIMIT + 1).read_to_string(&mut data)?;
+        Ok::<_, std::io::Error>(data)
+    });
+    let start = Instant::now();
+    loop {
+        let error = if cancel.load(Ordering::Relaxed) {
+            "Cancelled"
+        } else if start.elapsed() >= timeout {
+            "GitHub timed out. Check your connection."
+        } else {
+            if !reader.is_finished() {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let data = reader
+                        .join()
+                        .map_err(|_| "Cannot read gh output")?
+                        .map_err(|_| "Invalid gh output")?;
+                    if data.len() as u64 > LIMIT {
+                        return Err("GitHub response too large".into());
+                    }
+                    return if status.success() {
+                        Ok(data)
+                    } else {
+                        Err("Check gh sign-in, access and connection.".into())
+                    };
+                }
+                Ok(_) => {
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                Err(_) => "Cannot wait for GitHub CLI",
+            }
+        };
+        crate::process::terminate(&mut child);
+        return Err(error.into());
+    }
+}
+
+fn pr_status_for(root: &Path) -> Result<Option<Pr>, String> {
+    let branch = git_branch(root).ok_or("Cannot read the Git branch")?;
+    let repo = github_repo_for(root)?;
+    let head = github_pr_head_filter(&repo, &branch).ok_or("Invalid GitHub repository")?;
     let json = gh_run(
         root,
         &[
@@ -1021,8 +1271,7 @@ fn pr_status_for(root: &Path) -> Option<Pr> {
             "--state",
             "all",
         ],
-    )
-    .ok()?;
+    )?;
     parse_gh_pr_list(&json)
 }
 
@@ -1033,12 +1282,17 @@ fn github_pr_head_filter(repo: &str, branch: &str) -> Option<String> {
 
 fn github_repo_for(root: &Path) -> Result<String, String> {
     let json = gh_run(root, &["repo", "view", "--json", "nameWithOwner"])?;
+    parse_repo(&json)
+}
+
+fn parse_repo(json: &str) -> Result<String, String> {
     #[derive(Deserialize)]
     struct View {
         #[serde(rename = "nameWithOwner")]
         name_with_owner: String,
     }
-    let view: View = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let view: View =
+        serde_json::from_str(json).map_err(|_| "Invalid GitHub repository response")?;
     let slug = view.name_with_owner.trim();
     if slug.is_empty() || !slug.contains('/') {
         return Err("GitHub did not return a repository".into());
@@ -1064,34 +1318,15 @@ fn split_github_repo(slug: &str) -> Result<(String, String), String> {
     Ok((owner.to_string(), name.to_string()))
 }
 
-fn parse_gh_pr_list(json: &str) -> Option<Pr> {
-    #[derive(Deserialize)]
-    struct Row {
-        number: i64,
-        title: String,
-        url: String,
-        state: String,
+fn parse_gh_pr_list(json: &str) -> Result<Option<Pr>, String> {
+    let mut rows: Vec<Pr> = serde_json::from_str(json).map_err(|_| "Invalid pull request list")?;
+    for pr in &mut rows {
+        pr.state.make_ascii_lowercase();
     }
-    let rows: Vec<Row> = serde_json::from_str(json).ok()?;
-    let mut best: Option<Pr> = None;
-    for row in rows {
-        let pr = Pr {
-            number: row.number,
-            title: row.title,
-            url: row.url,
-            state: row.state.to_lowercase(),
-        };
-        if pr.state == "open" {
-            return Some(pr);
-        }
-        if best.is_none() {
-            best = Some(pr);
-        }
-    }
-    best
+    Ok(rows.into_iter().min_by_key(|pr| pr.state != "open"))
 }
 
-fn gh_run(root: &Path, args: &[&str]) -> Result<String, String> {
+fn gh_command(root: &Path, args: &[&str]) -> Result<Command, String> {
     let program = shell::resolve_gui_binary("gh")
         .ok_or_else(|| "GitHub CLI (`gh`) is not installed.".to_string())?;
     let mut cmd = Command::new(&program);
@@ -1102,6 +1337,11 @@ fn gh_run(root: &Path, args: &[&str]) -> Result<String, String> {
         .env("GH_PAGER", "cat")
         .env("GIT_PAGER", "cat");
     shell::apply_gui_env(&mut cmd);
+    Ok(cmd)
+}
+
+fn gh_run(root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = gh_command(root, args)?;
     crate::process::configure_child(&mut cmd);
     let output = cmd.output().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
