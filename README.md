@@ -14,7 +14,7 @@
 </p>
 
 > [!NOTE]
-> **This is an early version.** It is good enough to work with every day, but things will still break, change and move. Keep your work in Git.
+> **This is an early version.** Things will still break, change and move without notice. Keep your work in Git.
 
 ## Install
 
@@ -128,7 +128,8 @@ open /Applications/HyprCode.app
 
 **Linux and Windows:** run the program from `crates/monocode-gpui/target/release/`. It is called `monocode-gpui`, or `monocode-gpui.exe` on Windows.
 
-To update, run `git pull`, build again and copy again. 
+To update, run `git pull`, build again and copy again.
+
 ### 4. Test it
 
 ```sh
