@@ -53,34 +53,15 @@ h1 { font-size: clamp(56px, 7vw, 92px); font-weight: 700; line-height: 1; letter
 .wordmark { white-space: nowrap; }
 .wordmark .hare { height: .84em; margin-right: .075em; vertical-align: baseline; }
 .about { margin: 20px 0 30px; color: var(--quiet); font-size: 19px; text-wrap: balance; }
-form { width: 100%; max-width: 440px; }
-.field { display: flex; padding: 4px; border: 1px solid var(--edge); border-radius: 99px; background: var(--panel); }
+.field { display: flex; align-items: center; width: 100%; max-width: 790px; padding: 4px; border: 1px solid var(--edge); border-radius: 99px; background: var(--panel); }
+.field code { flex: 1; min-width: 0; padding: 12px 14px 12px 18px; border-radius: 99px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; text-align: left; font: 13px/20px ui-monospace, "SF Mono", Menlo, Consolas, monospace; outline: none; }
 .field:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
-.field:has([aria-invalid=true]) { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
-.field input { flex: 1; min-width: 0; height: 44px; padding: 0 16px; border: 0; border-radius: 99px; background: none; outline: none; }
-.field input::placeholder { color: var(--quiet); opacity: 1; }
-.field button { height: 44px; padding: 0 20px; border: 0; border-radius: 99px; background: var(--ink); color: var(--page); font-size: 15px; font-weight: 500; white-space: nowrap; transition: opacity .15s, transform .1s; }
-.field > button:only-child { flex: 1; }
+.field button { height: 44px; min-width: 92px; padding: 0 20px; border: 0; border-radius: 99px; background: var(--ink); color: var(--page); font-size: 15px; font-weight: 500; white-space: nowrap; transition: opacity .15s, transform .1s; }
 .field button:hover { opacity: .86; }
 .field button:active { transform: scale(.98); }
-.field button[disabled] { opacity: .6; cursor: default; }
-/* After joining, the button becomes a circle in the middle of the field and draws a tick.
-   site.js moves it from the button's place, using the Web Animations API. */
-.field { position: relative; }
-.field.joined { border-color: transparent; background: none; box-shadow: none; }
-.field.joined > :not(.tick) { visibility: hidden; opacity: 0; transition: opacity .2s, visibility 0s .2s; }
-.field.joined > button:not(.tick) { transition: none; }
-.tick { display: none; position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; transform: translate(-50%, -50%); place-items: center; border-radius: 99px; background: var(--ink); }
-.joined .tick { display: grid; }
-.tick::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--ink); border-radius: 99px; opacity: 0; animation: ring .7s .62s ease-out; }
-.tick svg { width: 30px; height: 30px; }
-.tick path { fill: none; stroke: var(--page); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; animation: draw .34s .5s cubic-bezier(.6, 0, .2, 1) backwards; }
-.joined ~ .result { color: var(--ink); outline: none; animation: rise .4s .6s ease-out backwards; }
-@keyframes draw { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } to { stroke-dashoffset: 0; } }
-@keyframes ring { from { opacity: .55; } to { opacity: 0; transform: scale(1.75); } }
-@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 .result { min-height: 24px; margin-top: 12px; font-size: 14px; color: var(--quiet); }
-.result.bad { color: var(--bad); }
+.more { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 20px; margin-top: 4px; font-size: 14px; }
+.more a { padding: 6px 0; color: var(--ink); text-underline-offset: 4px; }
 
 /* Agent logos. site.js repeats the list and adds .moving; without it the logos wrap. */
 .marquee { width: 100%; max-width: 860px; margin: 0 auto; padding-bottom: 56px; overflow: hidden; }
@@ -114,14 +95,10 @@ form { width: 100%; max-width: 440px; }
   h1 { font-size: clamp(54px, 18vw, 78px); }
   .about { margin: 18px 0 26px; font-size: 18px; }
   .field { flex-direction: column; gap: 10px; padding: 0; border: 0; background: none; }
-  .field input { flex: none; height: 54px; border: 1px solid var(--edge); background: var(--panel); text-align: center; }
+  .field code { width: 100%; padding: 14px 16px; border: 1px solid var(--edge); border-radius: 20px; background: var(--panel); white-space: normal; overflow-wrap: anywhere; }
+  .field button { width: 100%; }
   .field:focus-within { box-shadow: none; }
-  .field:has([aria-invalid=true]) { box-shadow: none; }
-  .field input:focus { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
-  .field input[aria-invalid=true] { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
   .field button { height: 54px; font-size: 16px; }
-  .tick { width: 84px; height: 84px; }
-  .tick svg { width: 46px; height: 46px; }
   .marquee ul { gap: 18px 46px; }
   .moving ul { padding: 0 46px 0 0; }
   .marquee img { width: 28px; height: 28px; }

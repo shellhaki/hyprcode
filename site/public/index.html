@@ -37,16 +37,12 @@
   <h1><span class="unseen">HyprCode</span><span class="wordmark" aria-hidden="true"><svg class="hare" viewBox="44 16 168 224" aria-hidden="true"><path fill="currentColor" d="M44 40a24 24 0 0 1 48 0V100H164V72a24 24 0 0 1 48 0V216a24 24 0 0 1-48 0V204H92V216a24 24 0 0 1-48 0Z"/><g class="eyes"><g class="lids"><rect x="88" y="126" width="20" height="44" rx="10"/><rect x="148" y="126" width="20" height="44" rx="10"/></g></g></svg>yprCode</span></h1>
   <p class="about">A fast coding app for your agents, with lots of features.</p>
 
-  <!-- worker.js answers this form. -->
-  <form action="/api/notify" method="post">
-    <div class="field">
-      <label class="unseen" for="email">Email address</label>
-      <input id="email" name="email" type="email" placeholder="Email address" autocomplete="email" maxlength="254" required aria-describedby="result">
-      <button>Tell me when it’s out</button>
-      <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path pathLength="1" d="M6.5 12.5l3.8 3.8 7.4-8.2"/></svg></span>
-    </div>
-    <p class="result" id="result" role="status">One hello now, one email when it’s out.</p>
-  </form>
+  <div class="field">
+    <code id="command" tabindex="0" aria-label="Install command">curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh | sh</code>
+    <button id="copy" type="button" hidden>Copy</button>
+  </div>
+  <p class="result" id="result" role="status">Paste it in a terminal on a Mac with Apple Silicon, or on Linux.</p>
+  <p class="more"><a href="https://github.com/shellhaki/hyprcode/releases/latest">Windows and release notes</a><a href="https://github.com/shellhaki/hyprcode">Source on GitHub</a></p>
 </main>
 
 <section aria-labelledby="agents-title">
