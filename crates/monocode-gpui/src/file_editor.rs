@@ -21,6 +21,8 @@ mod media;
 #[cfg(test)]
 #[path = "file_editor/tests.rs"]
 mod parity_tests;
+#[cfg(target_os = "macos")]
+mod pdf;
 mod search;
 mod selection;
 
@@ -157,6 +159,8 @@ pub(crate) struct FileEditor {
     match_index: usize,
     document: Option<TextDocument>,
     image: Option<Arc<Image>>,
+    #[cfg(target_os = "macos")]
+    pdf: Option<Entity<pdf::Preview>>,
     media: Option<Entity<media::MediaPreview>>,
     media_events: Option<Subscription>,
     /// Each edit renders a fresh sprite; the one it replaces is given back.
@@ -301,6 +305,8 @@ impl FileEditor {
             match_index: 0,
             document: None,
             image: None,
+            #[cfg(target_os = "macos")]
+            pdf: None,
             media: None,
             media_events: None,
             svg_preview: None,
@@ -364,6 +370,10 @@ impl FileEditor {
         if let Some(media) = &self.media {
             media.update(cx, |m, _| m.set_visible(visible));
         }
+        #[cfg(target_os = "macos")]
+        if let Some(pdf) = &self.pdf {
+            pdf.update(cx, |pdf, cx| pdf.set_visible(visible, cx));
+        }
         if visible && !was {
             self.load(false, cx);
             self.refresh_git(cx);
@@ -383,6 +393,28 @@ impl FileEditor {
         }
         self.loading = true;
         let path = PathBuf::from(&self.path);
+        #[cfg(target_os = "macos")]
+        if !force && let Some(pdf) = &self.pdf {
+            let version = pdf.read(cx).version;
+            let work = cx
+                .background_executor()
+                .spawn(async move { document::pdf_version(&path) });
+            cx.spawn(async move |this, cx| {
+                let current = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.loading = false;
+                    let changed = current != Ok(version);
+                    let error = current.err();
+                    if this.disk_changed != changed || this.error != error {
+                        this.disk_changed = changed;
+                        this.error = error;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let work = cx
             .background_executor()
             .spawn(async move { document::read_document(&path).and_then(media::prepare_document) });
@@ -390,7 +422,20 @@ impl FileEditor {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                #[cfg(target_os = "macos")]
+                if force && document::is_pdf_path(this.path.as_ref()) {
+                    this.pdf = None;
+                    this.disk_changed = false;
+                    this.unsupported = None;
+                }
                 match result {
+                    #[cfg(target_os = "macos")]
+                    Ok(Document::Pdf { bytes, version }) => {
+                        this.error = None;
+                        this.unsupported = None;
+                        this.pdf =
+                            Some(cx.new(|cx| pdf::Preview::new(bytes, version, this.visible, cx)));
+                    }
                     Ok(Document::Text(doc)) => {
                         if !force
                             && this
@@ -561,6 +606,9 @@ impl FileEditor {
         cx.notify();
     }
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        if document::is_pdf_path(self.path.as_ref()) {
+            return;
+        }
         let cwd = PathBuf::from(&self.cwd);
         let Ok(relative) = PathBuf::from(&self.path)
             .strip_prefix(&cwd)
@@ -984,6 +1032,7 @@ impl FileEditor {
 impl gpui::Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.document.is_some();
+        let is_pdf = document::is_pdf_path(self.path.as_ref());
         let controls = ready.then(|| {
             div()
                 .flex_shrink_0()
@@ -1020,8 +1069,11 @@ impl gpui::Render for FileEditor {
             None if self.preview => self.svg_preview.clone().map(ImageSource::Render),
             None => None,
         };
-        let body: AnyElement = if let Some(media) = &self.media {
-            media.clone().into_any_element()
+        let media = self.media.clone().map(|m| m.into_any_element());
+        #[cfg(target_os = "macos")]
+        let media = media.or_else(|| self.pdf.clone().map(|p| p.into_any_element()));
+        let body: AnyElement = if let Some(media) = media {
+            media
         } else if let Some(image) = preview_image {
             div()
                 .size_full()
@@ -1068,7 +1120,7 @@ impl gpui::Render for FileEditor {
                         .or(self.error.clone())
                         .unwrap_or_else(|| "Opening file…".into()),
                 )
-                .when(!self.loading, |d| {
+                .when(!self.loading && !is_pdf, |d| {
                     d.child(
                         div()
                             .id("open-file-externally")
@@ -1178,6 +1230,10 @@ impl gpui::Render for FileEditor {
                     cx.stop_propagation();
                     return;
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(pdf) = &this.pdf {
+                    pdf.update(cx, |pdf, cx| pdf.key(event, cx));
+                }
                 if let Some(media) = &this.media {
                     media.update(cx, |m, cx| m.zoom_key(event, cx));
                 }
@@ -1227,10 +1283,13 @@ impl gpui::Render for FileEditor {
             })
             .when(self.search_open, |d| d.child(self.search_panel(cx)))
             .when_some(
-                self.error.clone().filter(|_| ready).or_else(|| {
-                    self.disk_changed
-                        .then(|| "File changed on disk. Reload to use the new version.".into())
-                }),
+                self.error
+                    .clone()
+                    .filter(|_| ready || (is_pdf && self.disk_changed))
+                    .or_else(|| {
+                        self.disk_changed
+                            .then(|| "File changed on disk. Reload to use the new version.".into())
+                    }),
                 |d, error| {
                     d.child(
                         div()
@@ -1238,7 +1297,20 @@ impl gpui::Render for FileEditor {
                             .py_2()
                             .text_size(px(12.))
                             .text_color(crate::theme::signal(0xfbbf24))
-                            .child(error),
+                            .child(error)
+                            .when(is_pdf && self.error.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .id("pdf-reload")
+                                        .role(Role::Button)
+                                        .cursor_pointer()
+                                        .text_color(content(0.9))
+                                        .child("Reload PDF")
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.load(true, cx)),
+                                        ),
+                                )
+                            }),
                     )
                 },
             )

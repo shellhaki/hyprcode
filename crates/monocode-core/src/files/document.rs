@@ -18,6 +18,11 @@ pub struct TextDocument {
 #[derive(Debug)]
 pub enum Document {
     Text(TextDocument),
+    #[cfg(target_os = "macos")]
+    Pdf {
+        bytes: Vec<u8>,
+        version: PdfVersion,
+    },
     Image {
         bytes: Vec<u8>,
         format: &'static str,
@@ -103,7 +108,87 @@ pub fn open_regular(path: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+pub fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfVersion(u64, u64, u64, i64, i64);
+
+#[cfg(target_os = "macos")]
+impl PdfVersion {
+    fn checked(meta: &std::fs::Metadata) -> Result<Self, String> {
+        use std::os::{macos::fs::MetadataExt as _, unix::fs::MetadataExt};
+        if !meta.is_file() {
+            return Err("Not a regular file".into());
+        }
+        const SF_DATALESS: u32 = 0x40000000;
+        if meta.st_flags() & SF_DATALESS != 0 {
+            return Err("Download this PDF to your Mac before previewing it.".into());
+        }
+        Ok(Self(
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pdf_metadata(path: &Path) -> Result<(PathBuf, PdfVersion), String> {
+    let path = expand_home(path);
+    crate::app_data::refuse_monocode(&path)?;
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    crate::app_data::refuse_monocode(&path)?;
+    let meta = path.metadata().map_err(|e| e.to_string())?;
+    Ok((path, PdfVersion::checked(&meta)?))
+}
+
+#[cfg(target_os = "macos")]
+pub fn pdf_version(path: &Path) -> Result<PdfVersion, String> {
+    pdf_metadata(path).map(|(_, version)| version)
+}
+
+// Flate can expand a tiny file enormously. Bound it before native parsing.
+#[cfg(target_os = "macos")]
+fn check_pdf_streams(bytes: &[u8], mut budget: u64) -> Result<(), String> {
+    for (i, token) in bytes.windows(6).enumerate() {
+        if token != b"stream" {
+            continue;
+        }
+        let data = &bytes[i + 6..];
+        let Some(data) = data
+            .strip_prefix(b"\r\n")
+            .or_else(|| data.strip_prefix(b"\n"))
+            .or_else(|| data.strip_prefix(b"\r"))
+        else {
+            continue;
+        };
+        let [a, b, ..] = *data else { continue };
+        if a & 15 != 8 || !u16::from_be_bytes([a, b]).is_multiple_of(31) {
+            continue;
+        }
+        let mut decoder = flate2::read::ZlibDecoder::new(data).take(budget + 1);
+        let size =
+            std::io::copy(&mut decoder, &mut std::io::sink()).map_err(|_| "Damaged PDF stream.")?;
+        budget = budget
+            .checked_sub(size)
+            .ok_or("PDF expands beyond the 256 MB preview limit.")?;
+    }
+    Ok(())
+}
+
 pub fn read_document(path: &Path) -> Result<Document, String> {
+    let pdf = is_pdf_path(path);
+    if pdf && (!cfg!(target_os = "macos") || super::remote::is_remote(path)) {
+        return Ok(Document::Unsupported(
+            "PDF preview needs a local file on a Mac.".into(),
+        ));
+    }
     if super::remote::is_remote(path) {
         let bytes = read_remote_bytes(path)?;
         if is_video_path(path) {
@@ -153,8 +238,28 @@ pub fn read_document(path: &Path) -> Result<Document, String> {
         return document_from_bytes(path, bytes, 1024 * 1024);
     }
     let path = expand_home(path);
+    #[cfg(target_os = "macos")]
+    let (file, version) = if pdf {
+        use std::os::unix::fs::OpenOptionsExt;
+        let (real, version) = pdf_metadata(&path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(real)
+            .map_err(|e| e.to_string())?;
+        (file, Some(version))
+    } else {
+        (open_regular(&path)?, None)
+    };
+    #[cfg(not(target_os = "macos"))]
     let file = open_regular(&path)?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if let Some(version) = version {
+        if PdfVersion::checked(&meta)? != version {
+            return Err("PDF changed while opening. Retry the preview.".into());
+        }
+    }
     if is_video_path(&path) {
         return Ok(Document::Video {
             size: meta.len(),
@@ -175,6 +280,22 @@ pub fn read_document(path: &Path) -> Result<Document, String> {
         return Ok(Document::Unsupported(
             "File is too large to preview (maximum 32 MB).".into(),
         ));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(version) = version {
+        if pdf_version(&path)? != version {
+            return Err("PDF changed while opening. Retry the preview.".into());
+        }
+        if !bytes.starts_with(b"%PDF-") {
+            return Ok(Document::Unsupported("This file is not a PDF.".into()));
+        }
+        if !bytes.trim_ascii_end().ends_with(b"%%EOF") {
+            return Ok(Document::Unsupported(
+                "This PDF is incomplete or damaged.".into(),
+            ));
+        }
+        check_pdf_streams(&bytes, 256 * 1024 * 1024)?;
+        return Ok(Document::Pdf { bytes, version });
     }
     document_from_bytes(&path, bytes, MAX_TEXT_BYTES)
 }
@@ -317,6 +438,9 @@ impl TextDocument {
 
 /// Preserve permissions and symlinks, and refuse to overwrite a changed file.
 pub fn save_document(path: &Path, document: &TextDocument, text: &str) -> Result<Vec<u8>, String> {
+    if is_pdf_path(path) {
+        return Err("PDFs are view only.".into());
+    }
     if text.len() > MAX_TEXT_BYTES || text.split('\n').any(|line| line.len() > MAX_LINE_BYTES) {
         return Err("Text exceeds the editor size limit.".into());
     }
@@ -394,6 +518,52 @@ fn matches_disk(path: &Path, expected: &[u8]) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pdf_never_falls_through_to_text_or_remote_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.PdF");
+        std::fs::write(&path, "plain text").unwrap();
+        assert!(matches!(
+            read_document(&path).unwrap(),
+            Document::Unsupported(_)
+        ));
+        assert!(
+            matches!(read_document(Path::new("remote://host/file.pdf")).unwrap(), Document::Unsupported(message) if message.contains("local"))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pdf_checks_links_size_and_save() {
+        let mut stream = b"stream\r\n".to_vec();
+        flate2::read::ZlibEncoder::new(&[0; 4096][..], flate2::Compression::fast())
+            .read_to_end(&mut stream)
+            .unwrap();
+        assert!(check_pdf_streams(&stream, 4096).is_ok());
+        assert!(check_pdf_streams(&stream, 4095).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.pdf");
+        let protected = dir.path().join("com.monocode.fixture");
+        std::os::unix::fs::symlink(&protected, &path).unwrap();
+        assert!(read_document(&path).unwrap_err().contains("belongs"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_PREVIEW_BYTES + 1)
+            .unwrap();
+        assert!(
+            matches!(read_document(&path).unwrap(), Document::Unsupported(s) if s.contains("32 MB"))
+        );
+        std::fs::write(&path, "plain").unwrap();
+        let Document::Text(doc) =
+            document_from_bytes(Path::new("test.txt"), b"plain".to_vec(), MAX_TEXT_BYTES).unwrap()
+        else {
+            panic!()
+        };
+        assert!(save_document(&path, &doc, "changed").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"plain");
+    }
+
     #[test]
     fn remote_links_resolve_inside_the_host_and_text_keeps_host_limits() {
         let cwd = Path::new("remote://linux/home/code");
