@@ -15,3 +15,6 @@ The first version of HyprCode.
 - `/btw` for a side question while an agent works.
 - Tools for every agent, with Always, Ask or Never for each.
 - Glass themes, or any colour you pick.
+- Check results beside a pull request, with a link to each check.
+- PDFs and a browser beside the chat, on a Mac.
+- Command D opens and closes Changes. Splitting a pane is now Command \.

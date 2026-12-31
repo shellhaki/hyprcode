@@ -1335,6 +1335,19 @@ impl Shell {
         if !order.is_empty() {
             row.sort_by_key(|lane| order.iter().position(|l| l == lane).unwrap_or(usize::MAX));
         }
+        // On the first screen too, the side panel takes its room from the other
+        // lanes and not from the open one.
+        let panel = self.right_drawn > 0.;
+        if panel && !order.is_empty() {
+            let mut left = strips_that_fit(width - self.right_drawn);
+            row.retain(|lane| {
+                let keep = Some(lane) == open.as_ref() || left > 0;
+                if keep && Some(lane) != open.as_ref() {
+                    left -= 1;
+                }
+                keep
+            });
+        }
         if row != self.lanes.row || open != self.lanes.open {
             let first = self.lanes.row.is_empty();
             self.lanes.row = row.clone();
@@ -1367,7 +1380,7 @@ impl Shell {
             }
         }
         let count = row.len().saturating_sub(usize::from(open.is_some()));
-        let strip = if order.is_empty() {
+        let strip = if order.is_empty() || panel {
             strip_width(width - self.right_drawn, count)
         } else {
             (width * 0.26).min(STRIP_MAX)
@@ -2174,6 +2187,8 @@ pub(super) mod tests {
             visual.run_until_parked();
             visual.refresh().unwrap();
             assert_eq!(visual.debug_bounds("right-panel-frame").is_some(), shown);
+            let composer = visual.debug_bounds("composer-box").unwrap();
+            assert!(composer.size.width > px(300.), "{composer:?}");
         }
         for shown in [true, false] {
             let counts = visual.debug_bounds("project-diff-stat").unwrap();
