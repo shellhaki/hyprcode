@@ -41,6 +41,30 @@ header { display: flex; justify-content: flex-end; align-items: center; gap: 4px
 .github > svg { width: 20px; height: 20px; }
 .stars { display: inline-flex; align-items: center; gap: 4px; }
 .stars svg { width: 13px; height: 13px; }
+.news { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 10px 0 14px; border: 0; border-radius: 99px; background: none; color: var(--quiet); font-size: 14px; font-weight: 500; }
+.news:hover { color: var(--ink); background: var(--line); }
+.news svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s ease-out; }
+body:has(.changelog:popover-open) .news { color: var(--ink); background: var(--line); }
+body:has(.changelog:popover-open) .news svg { transform: rotate(180deg); }
+/* Absolute, so it scrolls away with the button it belongs to. */
+.changelog {
+  position: absolute; inset: 72px 20px auto auto; width: min(380px, calc(100vw - 40px)); margin: 0; padding: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 16px; background: var(--window); color: var(--ink); text-align: left;
+  box-shadow: 0 16px 48px #0000002e, 0 2px 6px #0000001a;
+  opacity: 0; transform: translateY(-6px) scale(.98); transform-origin: top right;
+  transition: opacity .16s ease-out, transform .2s cubic-bezier(.2, .8, .2, 1), display .2s allow-discrete, overlay .2s allow-discrete;
+}
+.changelog:popover-open { opacity: 1; transform: none; }
+@starting-style { .changelog:popover-open { opacity: 0; transform: translateY(-6px) scale(.98); } }
+.changelog h2 { margin: 0; padding: 16px 20px 12px; font-size: 15px; font-weight: 500; line-height: 20px; letter-spacing: 0; text-align: left; }
+.releases { max-height: min(440px, calc(100svh - 160px)); overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); }
+.releases:focus-visible { outline-offset: -2px; border-radius: 0 0 15px 15px; }
+.releases section { display: grid; grid-template-columns: 1fr auto; align-items: baseline; padding: 16px 20px; }
+.releases section + section { border-top: 1px solid var(--line); }
+.releases h3 { margin: 0; font-size: 14px; font-weight: 500; }
+.releases time { color: var(--quiet); font-size: 13px; }
+.releases ul { grid-column: 1 / -1; display: grid; gap: 6px; margin: 8px 0 0; padding: 0 0 0 16px; color: var(--quiet); font-size: 14px; line-height: 1.45; text-wrap: pretty; }
+.releases code { color: var(--ink); font: .92em ui-monospace, "SF Mono", Menlo, monospace; }
 .mode { width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--quiet); }
 .mode:hover { color: var(--ink); background: var(--line); }
 .mode svg { width: 19px; height: 19px; }

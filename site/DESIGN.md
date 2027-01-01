@@ -38,8 +38,10 @@ On 2026-12-29 the owner rejected the blue page and asked for the look of
 the app only; there, Black is the default since the same day. We follow that site's style, not its files: our logo, words, code and drawing are our own.
 
 The first screen: the wordmark, one line, and the way to install that fits the visitor's system (the command with a Copy
-button on Mac and Linux, a download button on Windows). The background is one solid colour. Top right: the
-GitHub mark with the star count, then the light and dark button.
+button on Mac and Linux, a download button on Windows). The background is one solid colour. Top right: Changelog,
+the GitHub mark with the star count, then the light and dark button. Changelog opens a small
+panel under the buttons, not a page: the last three versions, a few plain lines each. Add
+the new version to it with every release.
 
 Below it: one large picture, later the owner's video; the features as one list of steps, drawn like the steps in the
 app, which tick off as you scroll; and Install, with one panel for the selected system. Real
