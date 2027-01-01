@@ -32,6 +32,8 @@ pub(crate) fn link_menu(url: &str, position: Point<Pixels>, window: &mut Window,
     );
 }
 
+type Chat = gpui::WeakEntity<crate::transcript::TranscriptView>;
+
 fn activate_link(event: &ClickEvent, selection: Option<&TextSelection>) -> bool {
     event.click_count() == 1
         && !event.modifiers().shift
@@ -386,9 +388,12 @@ fn inline_selected(
     font_size: f32,
     selection: Option<TextSelection>,
     prepared: Option<&cache::PreparedInline>,
+    chat: Option<Chat>,
 ) -> AnyElement {
     if runs.iter().any(|r| r.style.code) {
-        return rich_inline(runs, id, tone, fade, now, word_base, font_size, selection);
+        return rich_inline(
+            runs, id, tone, fade, now, word_base, font_size, selection, chat,
+        );
     }
     let uncached;
     let prepared = if let Some(prepared) = prepared {
@@ -453,6 +458,9 @@ fn inline_selected(
     let text_id: SharedString = format!("{id}-text").into();
     let child = div()
         .id(id)
+        .when(!links.is_empty(), |d| {
+            d.debug_selector(|| "markdown-inline-link".into())
+        })
         .child(InteractiveText::new(text_id, styled).on_click(links, |_, _, _| {}))
         .on_click(move |event, window, cx| {
             if !activate_link(event, clicked_selection.as_ref()) {
@@ -471,7 +479,7 @@ fn inline_selected(
                         return;
                     }
                 }
-                open_link(&clicked_urls[ix], window, cx);
+                open_link(&clicked_urls[ix], chat.as_ref(), window, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -499,6 +507,7 @@ fn rich_inline(
     mut word: usize,
     font_size: f32,
     selection: Option<TextSelection>,
+    chat: Option<Chat>,
 ) -> AnyElement {
     let mut children = Vec::new();
     let mut offset = 0;
@@ -506,7 +515,7 @@ fn rich_inline(
         let style = &run.style;
         if style.code {
             let text = run.text.clone();
-            let file = is_file_chip(&text);
+            let file = style.link.is_some() || is_file_chip(&text);
             let styled = StyledText::new(text.clone());
             let layout = styled.layout().clone();
             let selected = selection.as_ref().map(|s| {
@@ -527,6 +536,7 @@ fn rich_inline(
             children.push(
                 div()
                     .id(SharedString::from(format!("{id}-code-{run_ix}")))
+                    .debug_selector(|| "markdown-code-chip".into())
                     .flex()
                     .items_center()
                     .gap_1()
@@ -545,11 +555,12 @@ fn rich_inline(
                     .when(file, |d| {
                         let path = style.link.clone().unwrap_or_else(|| text.clone());
                         let menu_path = path.clone();
+                        let chat = chat.clone();
                         d.cursor(gpui::CursorStyle::PointingHand)
                             .hover(|s| s.bg(content(0.13)))
                             .on_click(move |event, window, cx| {
                                 if activate_link(event, clicked_selection.as_ref()) {
-                                    open_link(&path, window, cx)
+                                    open_link(&path, chat.as_ref(), window, cx)
                                 }
                             })
                             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -598,6 +609,7 @@ fn rich_inline(
                 };
                 let link = style.link.clone();
                 let menu_link = link.clone();
+                let chat = chat.clone();
                 let styled =
                     StyledText::new(text.to_owned()).with_highlights([(0..text.len(), highlight)]);
                 let layout = styled.layout().clone();
@@ -632,7 +644,7 @@ fn rich_inline(
                             if let Some(url) = &link
                                 && activate_link(event, clicked_selection.as_ref())
                             {
-                                open_link(url, window, cx);
+                                open_link(url, chat.as_ref(), window, cx);
                             }
                         })
                         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -664,11 +676,12 @@ fn rich_inline(
         .into_any_element()
 }
 fn is_file_chip(text: &str) -> bool {
-    !text.chars().any(char::is_whitespace)
-        && text
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.contains('.'))
+    let text = text.trim_end_matches('.');
+    let quoted = text.starts_with(['"', '\'', '“', '‘']);
+    (quoted || !text.chars().any(char::is_whitespace))
+        && text.rsplit(['/', '\\']).next().is_some_and(|name| {
+            name.contains('.') || matches!(name, "Makefile" | "Dockerfile" | "LICENSE" | "README")
+        })
 }
 /// Bind preview links to their document, independent of the focused pane.
 pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
@@ -702,11 +715,15 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
     }
 }
 
-fn open_link(url: &str, window: &mut Window, cx: &mut App) {
+fn open_link(url: &str, chat: Option<&Chat>, window: &mut Window, cx: &mut App) {
     if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
         cx.open_url(url);
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
-        window.dispatch_action(Box::new(crate::file_editor::OpenPath(url.into())), cx);
+        if let Some(chat) = chat {
+            let _ = chat.update(cx, |view, cx| view.open_chat_file(url, window, cx));
+        } else {
+            window.dispatch_action(Box::new(crate::file_editor::OpenPath(url.into())), cx);
+        }
     }
 }
 
@@ -717,8 +734,9 @@ pub(crate) fn body(
     fade: Option<&crate::reveal::WordFades>,
     now: Instant,
 ) -> AnyElement {
-    body_selected(row, id, tone, fade, now, None, None)
+    body_selected(row, id, tone, fade, now, None, None, None)
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn body_selected(
     row: &MarkdownRow,
     id: SharedString,
@@ -727,6 +745,7 @@ pub(crate) fn body_selected(
     now: Instant,
     selection: Option<TextSelection>,
     prepared: Option<&PreparedRow>,
+    chat: Option<Chat>,
 ) -> AnyElement {
     // Share one logical row across its styled fragments. Selection boundaries
     // then span inline code and formatting without scanning transcript history.
@@ -775,6 +794,7 @@ pub(crate) fn body_selected(
                 },
                 selection,
                 prepared.and_then(|prepared| prepared.inline.as_ref()),
+                chat,
             ))
             .into_any_element()
         }
@@ -865,6 +885,7 @@ pub(crate) fn body_selected(
                                             selection.offset(table_offset(&row.part, ix, col))
                                         }),
                                         None,
+                                        chat.clone(),
                                     ))
                             }))
                     })),
@@ -1142,6 +1163,7 @@ mod rich_wrap_tests {
                     Instant::now(),
                     0,
                     14.,
+                    None,
                     None,
                 ))
         }

@@ -5,6 +5,8 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 
 ## [Unreleased]
 
+- Chat file links find files in subfolders, offer a choice for duplicate names and tell you when a file was moved or deleted.
+
 ## [0.1.1] - 2026-12-31
 
 - A browser your agent can use, on a Mac. It opens the page it is building beside the chat, reads it, clicks, types and takes pictures. You watch, take over or close it.

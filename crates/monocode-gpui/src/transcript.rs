@@ -5275,6 +5275,8 @@ impl TranscriptView {
                             self.text_selection(row.key, message_start, !user && !error, cx)
                         },
                         Some(&prepared),
+                        (!self.document && self.file_link_base.is_some())
+                            .then(|| cx.entity().downgrade()),
                     )
                     .into_any_element()
                 };
@@ -5914,8 +5916,14 @@ impl Render for TranscriptView {
         for reveal in self.reveals.values_mut() {
             reveal.fades.advance(self.frame_now);
         }
-        self.markdown_cache
-            .begin_frame(&self.file_link_base, &self.search_match);
+        self.markdown_cache.begin_frame(
+            if self.document {
+                &self.file_link_base
+            } else {
+                &None
+            },
+            &self.search_match,
+        );
         self.begin_measurements(window, cx);
         if !self.scroll_bound {
             self.scroll_bound = true;

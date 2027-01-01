@@ -1042,24 +1042,24 @@ fn markdown_text(
 ) -> AnyElement {
     let tree = markdown_model::parse_full(text);
     let mut body = div().w_full().min_w_0().flex().flex_col();
-    for (index, mut row) in tree
+    for (index, row) in tree
         .blocks
         .iter()
         .flat_map(|block| markdown::rows(&block.block))
         .enumerate()
     {
-        if let Some(base) = &view.file_link_base {
-            markdown::resolve_file_links(&mut row, base);
-        }
         let rendered = if let markdown::Part::Code { fence, lines } = &row.part {
             view.code(fence.clone(), lines.clone(), fence.key as usize, cx)
         } else {
-            markdown::body(
+            markdown::body_selected(
                 &row,
                 format!("agent-md:{identity}:{index}").into(),
                 tone,
                 None,
                 Instant::now(),
+                None,
+                None,
+                Some(cx.entity().downgrade()),
             )
         };
         body = body.child(

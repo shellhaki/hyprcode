@@ -336,7 +336,7 @@ fn walk_project_files(root: &Path, stop: WalkStop<'_>) -> Vec<ProjectFile> {
     files
 }
 
-fn skip_walk_dir_name(name: &str) -> bool {
+pub(super) fn skip_walk_dir_name(name: &str) -> bool {
     matches!(
         name,
         ".git"
@@ -381,7 +381,7 @@ fn path_has_skipped_dir(relative: &str) -> bool {
 /// container, and the grant is per-folder — so a walk that brushes past a few of
 /// them prompts again on every launch. Nothing in here is a user project, so the
 /// indexer treats them as if they did not exist.
-fn is_private_dir(path: &Path) -> bool {
+pub(super) fn is_private_dir(path: &Path) -> bool {
     if path.extension().is_some_and(|ext| ext == "app") {
         return true;
     }
