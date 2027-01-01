@@ -1,8 +1,18 @@
 use gpui::{App, Font, FontFallbacks};
 use std::sync::OnceLock;
 
-/// GPUI resolves this family to the platform system UI font.
-pub(crate) const UI: &str = ".SystemUIFont";
+/// Inter, built in below, so the app reads the same on every system. Letters
+/// it lacks come from the system's own fonts.
+pub(crate) const UI: &str = "Inter";
+
+const INTER: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/Inter_400Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter_400Regular_Italic.ttf"),
+    include_bytes!("../assets/fonts/Inter_500Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter_600SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter_600SemiBold_Italic.ttf"),
+    include_bytes!("../assets/fonts/Inter_700Bold.ttf"),
+];
 
 /// GPUI matches family names literally outside macOS, so the CSS generic
 /// `monospace` resolves to nothing there and text falls back to a
@@ -87,6 +97,10 @@ fn terminal_font(installed: &[String], mono: &str) -> Font {
 }
 
 pub(crate) fn init(cx: &App) {
+    let inter = INTER.map(std::borrow::Cow::Borrowed).to_vec();
+    if let Err(error) = cx.text_system().add_fonts(inter) {
+        eprintln!("Could not load Inter: {error}");
+    }
     if cfg!(target_os = "macos") {
         return;
     }

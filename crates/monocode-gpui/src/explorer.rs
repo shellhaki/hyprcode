@@ -57,6 +57,7 @@ impl Render for DraggedFile {
             .to_string_lossy()
             .to_string();
         div()
+            .font_family(crate::fonts::UI)
             .flex()
             .items_center()
             .gap_1p5()
