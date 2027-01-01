@@ -5,6 +5,8 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-01
+
 - Change access while an agent works. OpenCode, Claude Code and agents that support it follow at once; for the others you see that it starts with the next message.
 - Loading lights and the small runner move smoothly, at up to 60 frames a second. They slow down to save battery in Low Power Mode and behind other windows.
 - Chat file links find files in subfolders, offer a choice for duplicate names and tell you when a file was moved or deleted.
