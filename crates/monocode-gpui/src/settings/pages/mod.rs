@@ -14,7 +14,6 @@ mod skills;
 mod tools;
 mod worktrees;
 
-pub(super) use appearance::ThemeColor;
 pub(crate) use appearance::{ACCENTS, parse_hex};
 pub(super) use connections::ConnectionsState;
 pub(crate) use keybindings::command_shortcut;

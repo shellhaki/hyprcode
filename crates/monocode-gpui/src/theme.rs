@@ -838,9 +838,9 @@ mod composer_tests {
         assert_eq!(composer_border(true), content(0.2));
 
         preferences.theme = "light".into();
-        preferences.glass_light = "clear-blue".into();
+        preferences.glass_light = "white".into();
         configure(&preferences, false);
-        assert_eq!(composer_fill(), rgb(0xd3e9fc).into());
+        assert_eq!(composer_fill(), rgb(0xffffff).into());
         assert_eq!(composer_blur(), 0.);
         assert_eq!(composer_border(false), content(0.1));
         assert_eq!(composer_border(true), content(0.2));
@@ -853,12 +853,13 @@ mod composer_tests {
         let app_accent = accent_color();
         let theme = monocode_core::project_appearance::ProjectTheme {
             accent_color: Some("#ef4444".into()),
-            glass: Some("purple".into()),
+            glass: Some("black".into()),
         };
         assert!(configure_project(&preferences, Some(&theme), false, true));
         assert!(tweening());
-        // The blend starts from the colors on screen.
-        assert_eq!(accent_color(), app_accent);
+        // The blend starts from the colors on screen, give or take rounding.
+        let hex = |color: Hsla| crate::settings::hex(color.to_rgb());
+        assert_eq!(hex(accent_color()), hex(app_accent));
         std::thread::sleep(TWEEN_LENGTH);
         configure_project(&preferences, Some(&theme), false, true);
         assert!(!tweening());
@@ -866,7 +867,7 @@ mod composer_tests {
         for color in [accent_color(), picked_accent()] {
             assert!((color.h - Hsla::from(rgb(0xef4444)).h).abs() < 0.001);
         }
-        assert_eq!(background_base(), rgb(0x25163f).into());
+        assert_eq!(background_base(), rgb(0x090b0e).into());
         // Without animation the app colors return at once.
         assert!(configure_project(&preferences, None, false, false));
         assert!(!tweening());
@@ -893,19 +894,17 @@ mod composer_tests {
         .into()
     }
 
-    /// Every built-in theme, some picked colors, and each of them solid and as
-    /// clear as it can be.
+    /// Every theme, as glass and solid.
     fn every_theme() -> Vec<crate::settings::Preferences> {
         let ids = crate::settings::GLASS_THEMES.iter().map(|(id, ..)| *id);
-        ids.chain(["#fff6b0", "#3a9a3a", "#050505", "#00b469", "#ff0000"])
-            .flat_map(|id| {
-                [None, Some(0), Some(50)].map(|clear| crate::settings::Preferences {
-                    glass_dark: id.into(),
-                    glass_clear: clear,
-                    ..Default::default()
-                })
+        ids.flat_map(|id| {
+            [None, Some(0)].map(|clear| crate::settings::Preferences {
+                glass_dark: id.into(),
+                glass_clear: clear,
+                ..Default::default()
             })
-            .collect()
+        })
+        .collect()
     }
 
     #[test]
@@ -1024,10 +1023,10 @@ mod composer_tests {
         assert_eq!(window_glass(), GLASS_PLATFORM);
         configure(&preferences, false);
         assert!(!is_light());
-        assert_eq!(background_base(), rgb(0x090b0e).into());
+        assert_eq!(background_base(), rgb(0x282b30).into());
 
         let project = monocode_core::project_appearance::ProjectTheme {
-            glass: Some("clear-blue".into()),
+            glass: Some("white".into()),
             ..Default::default()
         };
         configure_project(&preferences, Some(&project), false, false);

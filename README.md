@@ -46,7 +46,7 @@ Every agent gets a lane. The one you are in is wide. The others stay beside it a
 - **Live progress.** An agent's steps stay in sight above the message box, with a branch for each step that runs at the same time.
 - **Answer from anywhere.** Allow or deny a command from the strip, without leaving the chat you are in.
 - **Talk while it works.** Send a message to a working agent, or ask a side question with `/btw`.
-- **Glass themes.** Black, Clear Blue, Grey, Red, Purple, White, or any colour you pick.
+- **Three themes.** Grey, black and white, with glass you can turn on or off.
 - **Tools for every agent.** An agent can draw a chart or put a file in the chat. You choose Always, Ask or Never for each tool.
 - **The rest of the desk.** Files, changes, a terminal, Git worktrees, notes, charts and scheduled tasks.
 

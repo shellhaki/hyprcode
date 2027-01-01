@@ -1,12 +1,8 @@
-//! The Appearance page: color themes, see-through, accent and chat background.
-use crate::monos::color_picker::{ColorPicker, Picked};
+//! The Appearance page: theme, glass, accent and chat background.
 use crate::popover::{Align, Anchor, Side, popover};
 use crate::settings::{
-    GLASS_THEMES, SettingsEvent, SettingsView, SliderKind,
-    glass_themes::{GlassTheme, custom, for_mode},
-    preferences::UI_SCALE_PERCENTS,
-    theme_tiles::{OWN_COLOR, theme_tile},
-    widgets::secondary_button,
+    GLASS_THEMES, SettingsEvent, SettingsView, SliderKind, glass_themes::GlassTheme,
+    preferences::UI_SCALE_PERCENTS, theme_tiles::theme_tile, widgets::secondary_button,
 };
 use crate::theme::*;
 use gpui::{
@@ -23,14 +19,6 @@ pub(crate) const ACCENTS: [(u32, &str); 6] = [
     (0xf59e0b, "Orange"),
     (0x10b981, "Green"),
 ];
-
-/// The open picker for "Your color".
-pub(in crate::settings) struct ThemeColor {
-    /// The mode of its row, or `None` for the row with every theme.
-    mode: Option<bool>,
-    picker: gpui::Entity<ColorPicker>,
-    _picked: gpui::Subscription,
-}
 
 const EFFECTS: [(&str, &str); 6] = [
     ("none", "None"),
@@ -66,22 +54,25 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let p = self.prefs.clone();
         let inset = !self.ctx.classic;
-        let mut theme = vec![self.row(
-            Some("theme"),
-            true,
-            "Theme",
-            Some("System follows the OS appearance.".into()),
-            vec![self.segmented(
-                "theme",
-                "Theme",
-                &p.theme,
-                &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
-                cx,
-                |this, v, cx| this.update(cx, |p| p.theme = v.into()),
-            )],
-        )];
-        theme.push(self.theme_picker(cx));
-        theme.push(self.see_through(cx));
+        let light = p.light_mode(cx);
+        let mut theme = vec![
+            self.theme_picker(cx),
+            self.row(
+                Some("follow-system"),
+                false,
+                "Follow the system",
+                Some("White while the system is light, your dark theme while it is dark.".into()),
+                vec![self.toggle(
+                    "follow-system",
+                    "Follow the system",
+                    p.theme == "system",
+                    false,
+                    cx,
+                    move |this, on, cx| this.update(cx, |p| p.follow_system(on, light)),
+                )],
+            ),
+            self.glass_row(cx),
+        ];
         #[cfg(target_os = "linux")]
         if cx.compositor_name() == "Wayland" {
             theme.push(self.row(
@@ -236,197 +227,85 @@ impl SettingsView {
         self.prefs.glass_theme(None, self.prefs.light_mode(cx))
     }
 
-    /// The built-in themes and a color of your own. System has one row for the
-    /// day and one for the night.
-    fn theme_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let system = self.prefs.theme == "system";
-        let rows: &[(Option<bool>, &str)] = if system {
-            &[(Some(true), "Day"), (Some(false), "Night")]
-        } else {
-            &[(None, "")]
-        };
-        let rows: Vec<_> = rows
+    /// The themes as tiles. White is always the light one, so a window that
+    /// follows the system only needs the dark one picked.
+    fn theme_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.prefs;
+        let system = p.theme == "system";
+        let saved = p.saved_theme(!system && p.light_mode(cx)).to_owned();
+        let tiles = GLASS_THEMES
             .iter()
-            .map(|&(mode, label)| self.theme_row(mode, label, cx))
-            .collect();
-        div()
-            .relative()
-            .debug_selector(|| "settings-row-color-theme".into())
-            .px_4()
-            .py(px(14.))
-            .border_t_1()
-            .border_color(content(0.05))
-            .when(self.flashing(Some("color-theme")), |d| {
-                d.bg(accent_color().opacity(0.1))
-            })
-            .child(self.reveal_probe("color-theme"))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(19.5))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child("Color theme"),
-            )
-            .child(
-                div()
-                    .mt_1()
-                    .text_size(px(12.))
-                    .line_height(px(19.5))
-                    .text_color(content(0.45))
-                    .child(if system {
-                        "One theme for the day and one for the night."
-                    } else {
-                        "A pale color of your own makes a light theme, any other a dark one."
-                    }),
-            )
-            .children(rows)
-            .into_any_element()
-    }
-    /// The tiles for one mode, or for both when `mode` is `None`.
-    fn theme_row(
-        &mut self,
-        mode: Option<bool>,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let saved = self
-            .prefs
-            .saved_theme(mode.unwrap_or_else(|| self.prefs.light_mode(cx)))
-            .to_owned();
-        let open = self
-            .theme_color
-            .as_ref()
-            .filter(|open| open.mode == mode)
-            .map(|open| open.picker.clone());
-        let prefix = match mode {
-            Some(true) => "day-",
-            Some(false) => "night-",
-            None => "",
-        };
-        let own = parse_hex(&saved);
-        // Before a color is picked, the tile suggests one.
-        let shown = custom(own.unwrap_or(for_mode(OWN_COLOR, mode.unwrap_or(false))));
-        let themes = GLASS_THEMES
-            .iter()
-            .filter(|(.., theme)| mode.is_none_or(|light| theme.light == light))
+            .filter(|(.., theme)| !(system && theme.light))
             .map(|&(id, name, theme)| {
                 theme_tile(
-                    format!("theme-{prefix}{id}").into(),
+                    format!("theme-{id}").into(),
                     name,
-                    theme,
+                    p.glass_theme(Some(id), theme.light),
                     saved == id,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.theme_color = None;
                     this.update(cx, |p| p.pick_theme(id.into()));
                 }))
             })
             .collect::<Vec<_>>();
         div()
-            .mt_3()
-            .when(!label.is_empty(), |d| {
-                d.child(
-                    div()
-                        .pb_1()
-                        .text_size(px(12.))
-                        .text_color(content(0.5))
-                        .child(label),
-                )
+            .relative()
+            .debug_selector(|| "settings-row-theme".into())
+            .px_4()
+            .py(px(14.))
+            .when(self.flashing(Some("theme")), |d| {
+                d.bg(accent_color().opacity(0.1))
             })
+            .child(self.reveal_probe("theme"))
             .child(
                 div()
-                    .id(SharedString::from(format!("themes-{prefix}")))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(if system { "Dark theme" } else { "Theme" }),
+            )
+            .child(
+                div()
+                    .id("themes")
                     .role(Role::RadioGroup)
-                    .aria_label(if label.is_empty() {
-                        "Color theme"
-                    } else {
-                        label
-                    })
+                    .aria_label("Theme")
+                    .mt_2()
                     .flex()
                     .flex_wrap()
                     .gap_1()
                     // Lines the previews up with the text above.
                     .ml(px(-5.))
-                    .children(themes)
-                    .child(
-                        theme_tile(
-                            format!("theme-{prefix}custom").into(),
-                            "Your color",
-                            shown,
-                            own.is_some(),
-                        )
-                        .aria_expanded(open.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_theme_color(mode, shown.glass, cx)
-                        })),
-                    ),
+                    .children(tiles),
             )
-            .children(open.map(|picker| div().w(px(248.)).child(picker)))
             .into_any_element()
     }
-    fn toggle_theme_color(&mut self, mode: Option<bool>, start: u32, cx: &mut Context<Self>) {
-        cx.notify();
-        if self
-            .theme_color
-            .take()
-            .is_some_and(|open| open.mode == mode)
-        {
-            return;
-        }
-        let saved = self
-            .prefs
-            .saved_theme(mode.unwrap_or_else(|| self.prefs.light_mode(cx)));
-        let start = parse_hex(saved).unwrap_or(start);
-        self.pick_color(mode, start, cx);
-        let picker = cx.new(|cx| ColorPicker::new(start, cx));
-        let picked = cx.subscribe(&picker, move |this, _, event: &Picked, cx| {
-            this.pick_color(mode, event.0, cx)
-        });
-        self.theme_color = Some(ThemeColor {
-            mode,
-            picker,
-            _picked: picked,
-        });
-    }
-    fn pick_color(&mut self, mode: Option<bool>, color: u32, cx: &mut Context<Self>) {
-        // The day row only makes light themes, the night row dark ones.
-        let color = mode.map_or(color, |light| for_mode(color, light));
-        self.update(cx, |p| p.pick_theme(format!("#{color:06x}")));
-    }
 
-    fn see_through(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.app_theme(cx);
-        let percent = theme.clear_percent();
-        let most = theme.see_through(50).clear_percent();
+    fn glass_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let reduced = crate::transparency::reduced();
         let solid = reduced || !GLASS_PLATFORM;
         self.row(
-            Some("see-through"),
+            Some("glass"),
             false,
-            "See-through",
+            "Glass",
             Some(
                 if !GLASS_PLATFORM {
-                    "HyprCode is solid on this system.".to_owned()
+                    "HyprCode is solid on this system."
                 } else if reduced && cfg!(target_os = "windows") {
-                    "Off, because Transparency effects are off in Windows Settings.".to_owned()
+                    "Off, because Transparency effects are off in Windows Settings."
                 } else if reduced {
-                    "Off, because Reduce transparency is on in System Settings › Accessibility › Display.".to_owned()
-                } else if percent >= most {
-                    format!("{most}% is the most for this theme. With more, text gets hard to read.")
+                    "Off, because Reduce transparency is on in System Settings › Accessibility › Display."
                 } else {
-                    "How much of the desktop shows through the sidebar and top bar. Chat shows less, code nothing.".to_owned()
+                    "Lets the desktop show through the window. Code stays solid."
                 }
                 .into(),
             ),
-            vec![self.slider(
-                SliderKind::SeeThrough,
-                if solid {
-                    "Off".to_owned()
-                } else {
-                    format!("{percent}%")
-                },
+            vec![self.toggle(
+                "glass",
+                "Glass",
+                self.prefs.glass_on() && !solid,
                 solid,
                 cx,
+                |this, on, cx| this.update(cx, |p| p.set_glass(on)),
             )],
         )
     }

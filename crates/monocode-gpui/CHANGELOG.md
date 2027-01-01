@@ -5,6 +5,9 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 
 ## [Unreleased]
 
+- A clearer font, Inter, on every system.
+- Three themes, grey, black and white, and one switch that turns glass on or off.
+  Other colors and the see-through slider are gone. HyprCode now starts in grey.
 - Open any command to read all of it and its output, while it runs or after. Thanks to @MatrixTechTeam.
 - Commands that run in the background say so, and the step counts them.
 - Edit any message you sent, not only the last one, also in a Cot's chat. Sending the edit removes everything after that message. This works with Codex, OpenCode, Pi and omp; for other agents the button says why not.

@@ -344,6 +344,7 @@ impl Render for Prompt {
                 .child(actions().children(buttons)),
         );
         div()
+            .font_family(crate::fonts::UI)
             .size_full()
             .track_focus(&self.focus)
             .key_context("Prompt")

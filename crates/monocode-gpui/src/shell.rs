@@ -10688,10 +10688,10 @@ mod tests {
             assert_eq!(theme(visual).unwrap().glass.as_deref(), Some(id));
             assert_eq!(crate::theme::background_base(), rgb(glass.glass).into());
         }
-        click("project-theme-red", visual);
+        click("project-theme-black", visual);
         click("project-theme-accent-4", visual);
         let saved = theme(visual).expect("the first pick gives the project its colors");
-        assert_eq!(saved.glass.as_deref(), Some("red"));
+        assert_eq!(saved.glass.as_deref(), Some("black"));
         assert_eq!(saved.accent_color.as_deref(), Some("#ef4444"));
 
         // A restart reads the saved state.
@@ -10705,13 +10705,6 @@ mod tests {
             restarted.project_appearance[&project].theme.as_ref(),
             Some(&saved)
         );
-
-        // Your color opens the picker; a tile closes it again.
-        click("project-theme-custom", visual);
-        assert!(visual.debug_bounds("mono-custom-color-picker").is_some());
-        assert!(theme(visual).unwrap().glass.unwrap().starts_with('#'));
-        click("project-theme-red", visual);
-        assert!(visual.debug_bounds("mono-custom-color-picker").is_none());
 
         let tile = visual.debug_bounds("project-theme-app").unwrap();
         assert!(tile.size.height < px(95.), "its name stays on one line");
@@ -10727,16 +10720,16 @@ mod tests {
             visual.run_until_parked();
             crate::theme::background_base()
         };
-        let red = crate::settings::GLASS_THEMES
+        let black = crate::settings::GLASS_THEMES
             .iter()
-            .find(|theme| theme.0 == "red")
+            .find(|theme| theme.0 == "black")
             .unwrap()
             .2;
         assert_eq!(
             base("/work/another-project".into(), visual),
             rgb(app.glass).into()
         );
-        assert_eq!(base(project.clone(), visual), rgb(red.glass).into());
+        assert_eq!(base(project.clone(), visual), rgb(black.glass).into());
 
         click("project-theme-app", visual);
         assert_eq!(theme(visual), None);

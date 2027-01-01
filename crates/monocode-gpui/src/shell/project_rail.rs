@@ -132,6 +132,7 @@ struct ProjectTooltip(String);
 impl Render for ProjectTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .font_family(crate::fonts::UI)
             .px_2()
             .py_1()
             .rounded_md()

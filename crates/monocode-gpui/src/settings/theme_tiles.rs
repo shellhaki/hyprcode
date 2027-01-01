@@ -6,9 +6,6 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-/// The color "Your color" starts with.
-pub(crate) const OWN_COLOR: u32 = 0x2f9e6e;
-
 /// A small window in `theme` over a colorful desktop, with its name below.
 /// The caller adds the click.
 pub(crate) fn theme_tile(
