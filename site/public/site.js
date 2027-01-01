@@ -80,7 +80,7 @@ if (/android|iphone|ipad/i.test(navigator.userAgent) || (/mac/i.test(system) && 
   platform = "windows";
   document.getElementById("field").hidden = true;
   document.getElementById("download").hidden = false;
-  result.textContent = "Unpack it, then open HyprCode.exe. For 64-bit Windows.";
+  result.textContent = "Unpack it, then open HyprCode.exe. If Windows warns you: More info, Run anyway.";
   other.textContent = "Mac and Linux";
 } else if (/linux|x11/i.test(system)) {
   platform = "linux";

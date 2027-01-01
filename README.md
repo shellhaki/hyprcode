@@ -26,9 +26,9 @@ curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh 
 
 It checks the download, uses no `sudo`, and puts HyprCode in Applications (on Linux, in `~/.local/bin`). Run it again to update. Your chats and settings stay.
 
-**Windows (x64):** download `HyprCode-Windows-x64.tar.gz` from the [latest release](https://github.com/shellhaki/hyprcode/releases/latest) and unpack it.
+**Windows (x64):** download `HyprCode-Windows-x64.tar.gz` from the [latest release](https://github.com/shellhaki/hyprcode/releases/latest) and unpack it and open `HyprCode.exe`. Windows shows a blue warning the first time, because the app is not signed yet. Choose **More info**, then **Run anyway**.
 
-The Mac version is the one we use and test. The Linux and Windows versions build, but nobody has tried them yet, so please [report what breaks](https://github.com/shellhaki/hyprcode/issues).
+We use and test the Mac version. The Windows version works on Windows 11. The Linux version is a beta that nobody has tried yet, so please [report what breaks](https://github.com/shellhaki/hyprcode/issues).
 
 You also need at least one agent, such as Claude Code or Codex, [installed and signed in](docs/providers.md).
 
@@ -95,7 +95,7 @@ sudo apt-get install clang cmake ninja-build pkg-config libfontconfig1-dev libfr
 </details>
 
 <details>
-<summary><b>Windows</b> (untested)</summary>
+<summary><b>Windows</b></summary>
 
 Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
 

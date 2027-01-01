@@ -42,7 +42,7 @@ On 2026-12-29 the owner rejected the blue page and asked for the look of
 the app only; there, Black is the default since the same day. We follow that site's style, not its files: our logo, words, code and drawing are our own.
 
 The first screen: the wordmark, one line, and the way to install that fits the visitor's system (the command with a Copy
-button on Mac and Linux, a download button on Windows, marked beta). The background is one solid colour. Top right: the
+button on Mac and Linux, a download button on Windows). The background is one solid colour. Top right: the
 GitHub mark with the star count, then the light and dark button.
 
 Below it: one large picture, later the owner's video; the features as one list of steps, drawn like the steps in the
@@ -88,7 +88,7 @@ the commands selectable. Linux also offers a secondary archive download.
 Windows uses a download button in both places, with three numbered steps
 and a signing warning in Install.
 
-Put compatibility details below each action. Mark Linux and Windows as Beta
+Put compatibility details below each action. Mark Linux as Beta
 and explain it once beside the release notes. Keep touch targets at least
 44 px high and keyboard focus visible in both themes.
 
