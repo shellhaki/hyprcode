@@ -7,7 +7,7 @@ use super::{
 };
 use crate::conversation::{Request, subagents::Subagent};
 use crate::pane_motion::PaneSlide;
-use crate::pulse::{Rate, looping};
+use crate::pulse::looping;
 use crate::transcript::tasks::{step_mark, task_steps};
 use monocode_core::tool::{
     ToolState,
@@ -799,7 +799,6 @@ fn link_line(link: Link, status: Status, index: usize) -> AnyElement {
         looping(
             ("lane-link", index),
             Duration::from_millis(1400),
-            Rate::Smooth,
             move |phase| draw(Some(phase)),
         )
         .into_any_element()
@@ -838,7 +837,6 @@ fn working_edge(key: usize) -> AnyElement {
         .child(looping(
             ("lane-edge", key),
             Duration::from_millis(2600),
-            Rate::Smooth,
             |phase| {
                 let half = |angle: f32| {
                     div().flex_1().h_full().bg(gpui::linear_gradient(
@@ -2491,6 +2489,52 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn working_chat_animation_frames(cx: &mut gpui::TestAppContext) {
+        use crate::{composer_runner::Runner, transcript::TranscriptView};
+        struct Chat(Entity<TranscriptView>, Entity<Runner>);
+        impl gpui::Render for Chat {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(
+                        self.0
+                            .clone()
+                            .cached(gpui::StyleRefinement::default().size_full()),
+                    )
+                    .child(working_edge(1))
+                    .child(status_mark(Status::Working, "claude", 1))
+                    .child(self.1.clone().cached(Runner::placement()))
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let transcript = cx.new(|_| TranscriptView::new());
+            let runner = cx.new(|cx| {
+                let mut runner = Runner::new(transcript.clone(), cx);
+                runner.configure(true, "invader", 0, cx);
+                runner
+            });
+            Chat(transcript, runner)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        gpui::frame_stats::enable();
+        gpui::frame_stats::take();
+        for _ in 0..60 {
+            cx.executor()
+                .advance_clock(Duration::from_nanos(16_666_667));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+        let stats = gpui::frame_stats::take();
+        eprintln!("{stats:?}");
+        assert_eq!(stats.layout_frames + stats.refresh_frames, 0);
+        assert!(stats.frames > 0);
+    }
+
+    #[gpui::test]
     fn lane_redraws_while_working_waiting_and_idle(cx: &mut gpui::TestAppContext) {
         struct Mark(Status, usize);
         impl gpui::Render for Mark {
@@ -2512,14 +2556,23 @@ pub(super) mod tests {
             });
             cx.run_until_parked();
             // Drain a final tick requested before changing state.
-            cx.executor().advance_clock(crate::pulse::TICK);
+            cx.executor().advance_clock(Duration::from_millis(67));
+            cx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+            });
             cx.run_until_parked();
             let before = view.read_with(cx, |v, _| v.1);
-            cx.executor().advance_clock(Duration::from_secs(2));
-            cx.run_until_parked();
+            for _ in 0..120 {
+                cx.executor()
+                    .advance_clock(Duration::from_nanos(16_666_667));
+                cx.update(|w, cx| {
+                    w.simulate_next_frame(cx);
+                });
+                cx.run_until_parked();
+            }
             let count = view.read_with(cx, |v, _| v.1) - before;
             if state == Status::Working {
-                assert!((1..=24).contains(&count), "{count}");
+                assert_eq!(count, 30);
             } else {
                 assert_eq!(count, 0);
             }

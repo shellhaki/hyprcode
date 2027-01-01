@@ -126,7 +126,6 @@ fn project_mascot(name: &str, active: bool) -> AnyElement {
         crate::pulse::looping(
             "subagent-mascot",
             Duration::from_millis(460),
-            crate::pulse::Rate::Low,
             move |phase| slot.child(sprite(index, phase >= 0.5)),
         )
         .into_any_element()

@@ -1,19 +1,19 @@
 //! A session's provider mark, working spinner, circled done check and amber
 //! attention mark, for sidebar rows and title tabs.
-use crate::pulse::{self, Rate};
+use crate::pulse;
 use crate::theme::*;
 use gpui::{AnyElement, Context, ElementId, Hsla, Render, Role, Window, div, prelude::*, px, rgb};
 use std::f32::consts::TAU;
 use std::time::Duration;
 
 /// One wave across the grid, as TerminalSpinner's `monocode-spinner-wave`.
-pub(crate) const SPINNER_PERIOD: Duration = Duration::from_millis(1_200);
+pub(crate) const SPINNER_PERIOD: Duration = Duration::from_millis(1_000);
 /// Slate, peach and pink, top row to bottom.
 pub(crate) const SPINNER_ROWS: [u32; 3] = [0x6f84a3, 0xe8b583, 0xe47fa6];
 
-/// The working spinner turning on the shared clock at `rate`.
-pub(crate) fn spinner(id: impl Into<ElementId>, rate: Rate) -> pulse::Looping {
-    pulse::looping(id, SPINNER_PERIOD, rate, spinner_at)
+/// The working spinner turning on the shared clock.
+pub(crate) fn spinner(id: impl Into<ElementId>) -> pulse::Looping {
+    pulse::looping(id, SPINNER_PERIOD, spinner_at)
 }
 
 /// TerminalSpinner's 12px 3×3 grid at `fraction` of its period: a soft wave
@@ -105,7 +105,7 @@ impl Render for SessionMark {
             // Its own small view, so the clock repaints only the mark.
             State::Working => div()
                 .id("session-working")
-                .child(spinner("session-working-spinner", Rate::Smooth))
+                .child(spinner("session-working-spinner"))
                 .role(Role::Image)
                 .aria_label("Working")
                 .into_any_element(),
@@ -146,8 +146,16 @@ mod tests {
         cx.update(|_, cx| assert!(pulse::running(cx)));
         mark.update(cx, |mark, cx| mark.set("codex", State::Done, cx));
         cx.run_until_parked();
-        // Two background-paced strides: one notifies, the next finds no loop.
+        // Deliver the final pending display callbacks.
         cx.executor().advance_clock(Duration::from_secs(2));
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(70));
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!pulse::running(cx)));
     }

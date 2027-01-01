@@ -884,7 +884,6 @@ impl Shell {
                                         d.child(crate::pulse::looping(
                                             SharedString::from(format!("rail-spinner-{lead}-{ix}")),
                                             crate::session_mark::SPINNER_PERIOD,
-                                            crate::pulse::Rate::Half,
                                             crate::session_mark::spinner_at,
                                         ))
                                     })

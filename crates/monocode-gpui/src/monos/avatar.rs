@@ -49,13 +49,7 @@ pub(crate) fn avatar(name: &str, color: u32, status: &str, side: f32, still: boo
             // "needs-you" holds still, so it must not keep the clock running.
             let working = status == "working";
             let moves = working || (!still && status != "needs-you");
-            // Pixel art reads fine at a low frame rate; a working hop is faster.
-            let rate = if working {
-                crate::pulse::Rate::Half
-            } else {
-                crate::pulse::Rate::Low
-            };
-            let animate = moves && crate::pulse::request(rate, window, cx);
+            let animate = moves && crate::pulse::request(window, cx);
             let t = crate::pulse::elapsed(cx).as_secs_f32();
             let talk = animate && status == "working" && (t * 3.).floor() as u64 % 2 == 1;
             let sprite = &SPRITES[index];

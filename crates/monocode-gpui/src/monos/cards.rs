@@ -167,7 +167,6 @@ pub(crate) fn launch(
         crate::pulse::looping(
             gpui::SharedString::from(format!("launch-loader-{id}")),
             std::time::Duration::from_secs(1),
-            crate::pulse::Rate::Half,
             move |turn| {
                 icon(glyph, 16.)
                     .text_color(color)

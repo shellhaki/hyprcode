@@ -1158,7 +1158,6 @@ impl Automations {
                                                 "automation-run-spinner-{index}"
                                             )),
                                             std::time::Duration::from_secs(1),
-                                            crate::pulse::Rate::Smooth,
                                             move |delta| {
                                                 icon("loader", 10.)
                                                     .text_color(color)

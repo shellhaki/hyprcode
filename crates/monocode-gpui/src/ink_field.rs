@@ -484,7 +484,7 @@ impl Render for InkField {
                         // Painting initializes the greeting ripple. Lease the
                         // clock afterwards, including on the very first frame.
                         if !sim.quiet() {
-                            crate::pulse::request(crate::pulse::Rate::Smooth, window, cx);
+                            crate::pulse::request(window, cx);
                         }
                     },
                 )
@@ -515,6 +515,9 @@ mod tests {
             view.sim.borrow_mut().last = Some(Instant::now() - Duration::from_millis(33));
         });
         cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(view.sim.borrow().time >= 0.03));
 
@@ -526,6 +529,14 @@ mod tests {
             cx.notify();
         });
         cx.executor().advance_clock(Duration::from_millis(200));
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(70));
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!crate::pulse::running(cx)));
 

@@ -133,7 +133,6 @@ impl Accounts {
                         d.child(crate::pulse::looping(
                             "footer-provider-auth-spinner",
                             std::time::Duration::from_secs(1),
-                            crate::pulse::Rate::Smooth,
                             move |delta| {
                                 icon("refresh-cw", 14.)
                                     .text_color(button_text)

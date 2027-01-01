@@ -4343,7 +4343,7 @@ impl TranscriptView {
             // frames reuse the parsed blocks, prepared text and measured rows.
             self.frame_scheduled = true;
             let view = cx.entity().downgrade();
-            crate::pulse::request_frame(crate::pulse::Rate::Smooth, window, cx, move |cx| {
+            crate::pulse::request_frame(window, cx, move |cx| {
                 let _ = view.update(cx, |this, cx| this.animate_frame(cx));
             });
         }
@@ -5165,10 +5165,7 @@ impl TranscriptView {
                             crate::tab_tile::mark_tile(
                                 &tile,
                                 crate::tab_tile::Face::Neutral,
-                                crate::session_mark::spinner(
-                                    ("tool-loader", message_start),
-                                    crate::pulse::Rate::Half,
-                                ),
+                                crate::session_mark::spinner(("tool-loader", message_start)),
                             )
                         } else {
                             let glyph = if guide.is_some() {

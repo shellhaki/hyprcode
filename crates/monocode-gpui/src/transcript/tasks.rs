@@ -213,7 +213,6 @@ pub(crate) fn step_mark(status: TaskStatus, index: usize, live: bool) -> AnyElem
                         d.child(crate::pulse::looping(
                             ("task-step-spinner", index),
                             Duration::from_secs(1),
-                            crate::pulse::Rate::Smooth,
                             move |turn| {
                                 arc().with_transformation(Transformation::rotate(percentage(turn)))
                             },

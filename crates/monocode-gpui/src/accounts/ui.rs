@@ -99,7 +99,6 @@ impl Accounts {
                         d.child(crate::pulse::looping(
                             "footer-account-spinner",
                             std::time::Duration::from_secs(1),
-                            crate::pulse::Rate::Smooth,
                             move |delta| {
                                 icon("refresh-cw", 14.).with_transformation(
                                     gpui::Transformation::rotate(gpui::percentage(delta)),
@@ -198,7 +197,6 @@ impl Accounts {
                             d.child(crate::pulse::looping(
                                 "account-editor-spinner",
                                 std::time::Duration::from_secs(1),
-                                crate::pulse::Rate::Smooth,
                                 move |delta| {
                                     icon("refresh-cw", 12.).with_transformation(
                                         gpui::Transformation::rotate(gpui::percentage(delta)),

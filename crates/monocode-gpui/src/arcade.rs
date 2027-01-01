@@ -84,7 +84,8 @@ impl Arcade {
     }
     fn tick(&mut self, reduced: bool) {
         let now = Instant::now();
-        if now.duration_since(self.last) < crate::pulse::TICK && !self.frame.cells.is_empty() {
+        if now.duration_since(self.last) < Duration::from_millis(80) && !self.frame.cells.is_empty()
+        {
             return;
         }
         if !self.playing && now.duration_since(self.switched) > Duration::from_secs(16) {
@@ -141,10 +142,7 @@ impl Render for Arcade {
         {
             self.tick(cx.reduce_motion());
         }
-        if !crate::pulse::request(crate::pulse::Rate::Smooth, window, cx)
-            && self.playing
-            && window.is_visible()
-        {
+        if !crate::pulse::request(window, cx) && self.playing && window.is_visible() {
             window.request_animation_frame();
         }
         let frame = self.frame.clone();

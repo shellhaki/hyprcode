@@ -149,14 +149,9 @@ pub(crate) fn icon_action(
 /// The `animate-spin` Loader.
 pub(crate) fn spinner(id: impl Into<gpui::ElementId>, path: &'static str, side: f32) -> AnyElement {
     use gpui::{Transformation, percentage};
-    crate::pulse::looping(
-        id,
-        std::time::Duration::from_secs(1),
-        crate::pulse::Rate::Smooth,
-        move |delta| {
-            icon(path, side).with_transformation(Transformation::rotate(percentage(delta)))
-        },
-    )
+    crate::pulse::looping(id, std::time::Duration::from_secs(1), move |delta| {
+        icon(path, side).with_transformation(Transformation::rotate(percentage(delta)))
+    })
     .into_any_element()
 }
 

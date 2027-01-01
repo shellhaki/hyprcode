@@ -89,10 +89,7 @@ impl Conversation {
                     .justify_center()
                     .map(|d| {
                         if animate {
-                            d.child(crate::session_mark::spinner(
-                                "background-tasks-spinner",
-                                crate::pulse::Rate::Half,
-                            ))
+                            d.child(crate::session_mark::spinner("background-tasks-spinner"))
                         } else {
                             d.child(crate::session_mark::spinner_at(0.))
                         }
@@ -233,7 +230,6 @@ fn live_clock(task: &BackgroundTask, animate: bool) -> AnyElement {
     crate::pulse::looping(
         SharedString::from(format!("background-clock-{}", task.id)),
         std::time::Duration::from_millis(2_000),
-        crate::pulse::Rate::Low,
         move |phase| {
             let ms = monocode_core::time::now_ms().saturating_sub(started_at);
             // A slow breath: the dot swells and its halo fades out.

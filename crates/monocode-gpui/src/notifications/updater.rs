@@ -343,16 +343,11 @@ pub(crate) fn row(entity: Entity<Updater>, cx: &App) -> gpui::AnyElement {
         state.progress_label()
     };
     let glyph = if state.busy() {
-        crate::pulse::looping(
-            "native-update-spin",
-            Duration::from_secs(1),
-            crate::pulse::Rate::Smooth,
-            |turn| {
-                icon("loader", 16.)
-                    .text_color(content(0.7))
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(turn)))
-            },
-        )
+        crate::pulse::looping("native-update-spin", Duration::from_secs(1), |turn| {
+            icon("loader", 16.)
+                .text_color(content(0.7))
+                .with_transformation(gpui::Transformation::rotate(gpui::percentage(turn)))
+        })
         .into_any_element()
     } else {
         icon("arrow-down-circle", 16.)

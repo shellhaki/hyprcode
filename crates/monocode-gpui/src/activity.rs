@@ -53,7 +53,7 @@ impl Element for Shimmer {
         window: &mut Window,
         cx: &mut App,
     ) {
-        crate::pulse::request(crate::pulse::Rate::Half, window, cx);
+        crate::pulse::request(window, cx);
         self.text.prepaint(None, None, bounds, state, window, cx);
     }
     fn paint(
