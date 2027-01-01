@@ -53,7 +53,7 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
 mod questions;
 mod rewind;
 mod tasks;
-pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
+pub use rewind::{rewind, supports_rewind, Prompts, RewindError};
 #[cfg(all(test, unix))]
 mod text_tests;
 pub use kind::Kind;
@@ -1396,6 +1396,24 @@ fn run_process(
     run_operation(request, cancel, controls, probe, false, false, emit)
 }
 
+/// A Cot's chat can keep its Codex sessions in a folder of its own.
+fn apply_cot_codex_home(
+    command: &mut Command,
+    settings: &crate::agent::Settings,
+) -> Result<(), String> {
+    let Some(mono) = &settings.mono else {
+        return Ok(());
+    };
+    if let Some(home) = crate::mono::codex_home(&mono.root, &settings.account.id)? {
+        let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
+        command
+            .env("CODEX_HOME", &home)
+            .env("CODEX_SQLITE_HOME", &home)
+            .args(["-c", &format!("sqlite_home={sqlite_home}")]);
+    }
+    Ok(())
+}
+
 fn run_operation(
     request: Request,
     cancel: Arc<AtomicBool>,
@@ -1439,17 +1457,7 @@ fn run_operation(
                 request.settings.mono.as_ref(),
                 &request.settings.environment,
             );
-            if let Some(mono) = &request.settings.mono {
-                if let Some(home) =
-                    crate::mono::codex_home(&mono.root, &request.settings.account.id)?
-                {
-                    let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
-                    command
-                        .env("CODEX_HOME", &home)
-                        .env("CODEX_SQLITE_HOME", &home)
-                        .args(["-c", &format!("sqlite_home={sqlite_home}")]);
-                }
-            }
+            apply_cot_codex_home(&mut command, &request.settings)?;
         }
         Kind::Claude => {
             command.args([

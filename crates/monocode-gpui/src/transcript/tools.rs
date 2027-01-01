@@ -179,10 +179,7 @@ impl TranscriptView {
             ToolState::Failed => "Failed",
             ToolState::Cancelled => "Cancelled",
         };
-        // Chained commands, failures, and single commands share one
-        // disclosure: steps, then the full command and its output. A single
-        // command has no steps, but its truncated caption still owes the
-        // reader the whole command — running or completed.
+        // Every command opens to its steps or its full text, then its output.
         let error_key = format!("tool-detail:{start}:{}", tool.id);
         let error_open = self.agent_panels.part_open(&error_key, false);
         let has_error = failed && !tool.output.trim().is_empty();
@@ -453,7 +450,8 @@ impl TranscriptView {
                         }),
                 ),
             )
-            .when(shown.background && tool.state == ToolState::Running, |d| {
+            // Some agents call it done once it is launched, so the word stays.
+            .when(shown.background, |d| {
                 d.child(
                     div()
                         .id(gpui::SharedString::from(format!(
@@ -592,9 +590,13 @@ impl TranscriptView {
             .when(error_open && (has_error || has_output), |d| {
                 d.child(
                     div()
+                        .id(gpui::SharedString::from(format!("tool-output:{identity}")))
                         .debug_selector(move || format!("tool-output-{start}"))
                         .min_w_0()
-                        .pb_2()
+                        .mb_2()
+                        // Output can be 64 KB long, so it scrolls in place.
+                        .max_h(px(320.))
+                        .overflow_y_scroll()
                         .font_family(crate::fonts::mono())
                         .text_size(px(12.))
                         .line_height(px(20.))

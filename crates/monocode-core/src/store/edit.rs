@@ -7,13 +7,16 @@ use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct EditSnapshot {
     pub start: usize,
-    pub prompt: String,
+    pub text: String,
     pub attachments: Vec<PathBuf>,
     pub provider_turn_id: Option<String>,
     pub provider_id: String,
     pub account_id: String,
     pub cwd: String,
     pub rows: Vec<Row>,
+    /// Every message the user sent, oldest first, and which one is edited.
+    pub prompts: Vec<String>,
+    pub prompt: usize,
     pub(super) blocks: Option<Vec<Value>>,
     pub(super) block_start: usize,
     pub(super) provider: String,
@@ -25,6 +28,25 @@ impl EditSnapshot {
     pub fn matches(&self, rows: &[Row]) -> bool {
         self.rows == rows
     }
+}
+
+/// The text of every message the user sent, oldest first, and the position of
+/// the one that starts at `turn`.
+pub(super) fn sent_prompts(rows: &[Row], turn: usize) -> Option<(Vec<String>, usize)> {
+    let starts: Vec<usize> = (0..rows.len())
+        .filter(|&at| rows[at].first && rows[at].role == "user")
+        .collect();
+    let prompt = starts.iter().position(|&at| at == turn)?;
+    let texts = starts
+        .iter()
+        .map(|&at| {
+            let end = (at + 1..rows.len())
+                .find(|&next| rows[next].first)
+                .unwrap_or(rows.len());
+            rows[at..end].iter().map(|row| row.text.as_str()).collect()
+        })
+        .collect();
+    Some((texts, prompt))
 }
 
 pub(super) fn codex_turn_start(
@@ -80,18 +102,20 @@ impl Store {
     fn clear_edit_recovery(&self, id: i64) -> Result<(), String> {
         self.save_setting(&format!("edit-recovery:{id}"), "")
     }
-    /// `expected` is the visible transcript; never recall an unloaded revision.
-    pub fn prepare_edit_last_turn(
+    /// Recalls the message that starts at row `turn`. `expected` is the visible
+    /// transcript; never recall an unloaded revision.
+    pub fn prepare_edit(
         &self,
         id: i64,
         expected: &[Row],
+        turn: usize,
         turn_id: Option<&str>,
     ) -> Result<EditSnapshot, String> {
         if let Some(reason) = self.edit_recovery_reason(id)? {
             return Err(reason);
         }
         if self.shared.is_some() {
-            return self.shared_prepare_edit(id, expected, turn_id);
+            return self.shared_prepare_edit(id, expected, turn, turn_id);
         }
         let session = self
             .sessions()?
@@ -99,18 +123,15 @@ impl Store {
             .find(|s| s.id == id)
             .ok_or("Conversation no longer exists")?;
         if !crate::provider::supports_rewind(Kind::from_id(&session.provider)) {
-            return Err("This provider does not support editing the last turn".into());
+            return Err("This provider does not support editing sent messages".into());
         }
         let rows = self.load(id)?.rows;
         if rows != expected {
             return Err("Conversation changed; reopen it before editing".into());
         }
         self.edit_queue_empty(id)?;
-        let latest = rows
-            .iter()
-            .rposition(|r| r.role == "user" && r.first)
-            .ok_or("No user message to edit")?;
-        let end = (latest + 1..rows.len())
+        let (prompts, prompt) = sent_prompts(&rows, turn).ok_or("No user message to edit")?;
+        let end = (turn + 1..rows.len())
             .find(|&i| rows[i].first)
             .unwrap_or(rows.len());
         let provider_turn_id = turn_id
@@ -123,35 +144,33 @@ impl Store {
         let start = if session.provider == "codex" {
             codex_turn_start(&rows, &settings, provider_turn_id.as_deref().unwrap())
                 .or_else(|| {
-                    (rows
-                        .iter()
-                        .filter(|row| row.role == "user" && row.first)
-                        .count()
-                        == 1)
-                        .then_some(latest)
+                    // A chat with one message has only one place to start.
+                    (prompts.len() == 1).then_some(turn)
                 })
                 .ok_or("Codex user-turn boundaries are unavailable; history was preserved")?
         } else {
-            latest
+            turn
         };
-        let prompt: String = rows[latest..end].iter().map(|r| r.text.as_str()).collect();
+        let text = prompts[prompt].clone();
         let attachments = rows
             .get(end)
             .map(crate::transcript::attachments::paths)
             .transpose()?
             .unwrap_or_default();
-        if attachments.is_empty() && untracked_attachment_tail(&prompt) {
+        if attachments.is_empty() && untracked_attachment_tail(&text) {
             return Err("This message has attachment links without a saved attachment manifest and cannot be edited safely".into());
         }
         Ok(EditSnapshot {
             start,
-            prompt,
+            text,
             attachments,
             provider_turn_id,
             provider_id: session.provider_id.ok_or("No provider session to edit")?,
             account_id: settings.account.id,
             cwd: settings.worktree_cwd.unwrap_or(session.cwd),
             rows,
+            prompts,
+            prompt,
             blocks: None,
             block_start: 0,
             provider: session.provider,
@@ -164,14 +183,14 @@ impl Store {
         let queue = self.follow_ups(id)?;
         if !queue.messages.is_empty() || queue.draft.is_some() {
             return Err(
-                "Clear queued messages and saved drafts before editing the last message".into(),
+                "Clear queued messages and saved drafts before editing a sent message".into(),
             );
         }
         Ok(())
     }
     /// Checks again immediately before the external RPC, without retaining the
     /// database mutex while waiting on provider I/O.
-    pub fn validate_edit_last_turn(&self, id: i64, edit: &EditSnapshot) -> Result<(), String> {
+    pub fn validate_edit(&self, id: i64, edit: &EditSnapshot) -> Result<(), String> {
         let session = self
             .sessions()?
             .into_iter()
@@ -201,9 +220,9 @@ impl Store {
         self.edit_queue_empty(id)?;
         Ok(())
     }
-    /// Call only after `rewind_last_turn` confirms. This is a compare-and-swap,
+    /// Call only after `rewind` confirms. This is a compare-and-swap,
     /// preserving an independently changed conversation instead of deleting it.
-    pub fn finish_edit_last_turn(
+    pub fn finish_edit(
         &mut self,
         id: i64,
         edit: &EditSnapshot,
@@ -214,6 +233,7 @@ impl Store {
         self.mark_edit_recovery_required(id)?;
         if self.shared.is_some() {
             self.shared_finish_edit(id, edit, provider_id)?;
+            self.forget_cot_context(id)?;
             return self.clear_edit_recovery(id);
         }
         let start = i64::try_from(edit.start)
@@ -223,7 +243,7 @@ impl Store {
             .conn
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        self.validate_edit_last_turn(id, edit)?;
+        self.validate_edit(id, edit)?;
         self.conn
             .execute(
                 "DELETE FROM native_rows WHERE session_id=?1 AND row_ix>=?2",
@@ -242,13 +262,28 @@ impl Store {
         }
         self.save_context_usage(id, &Default::default())?;
         tx.commit().map_err(|e| e.to_string())?;
+        self.forget_cot_context(id)?;
         self.clear_edit_recovery(id)
+    }
+    /// The removed messages may have carried a Cot's notes and rules, so its
+    /// next message brings them again.
+    fn forget_cot_context(&self, id: i64) -> Result<(), String> {
+        let key = format!("mono-context:{id}");
+        if self.setting(&key)?.is_some() {
+            self.save_setting(&key, "")?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn last_prompt(rows: &[Row]) -> usize {
+        rows.iter()
+            .rposition(|row| row.first && row.role == "user")
+            .unwrap()
+    }
     fn fixture() -> (Store, i64, Vec<Row>) {
         let mut store = Store::open(Path::new(":memory:")).unwrap();
         let session = store.create("codex", "/project").unwrap();
@@ -276,22 +311,59 @@ mod tests {
         (store, session.id, transcript.rows)
     }
     #[test]
+    fn an_earlier_message_can_be_edited_and_everything_after_it_goes() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let id = store.create("opencode", "/project").unwrap().id;
+        store.provider_id(id, "session").unwrap();
+        store
+            .save_setting(&format!("mono-context:{id}"), "notes")
+            .unwrap();
+        let mut transcript = Transcript::default();
+        for (role, text) in [
+            ("user", "One"),
+            ("assistant", "First"),
+            ("user", "Two"),
+            ("assistant", "Second"),
+            ("user", "Three"),
+        ] {
+            transcript.begin(role);
+            transcript.append(text);
+        }
+        let rows = transcript.rows;
+        store.write_rows(id, 0, &rows).unwrap();
+        assert!(store.prepare_edit(id, &rows, 1, None).is_err(), "a reply");
+        let edit = store.prepare_edit(id, &rows, 2, None).unwrap();
+        assert_eq!((edit.start, edit.text.as_str()), (2, "Two"));
+        assert_eq!(edit.prompts, ["One", "Two", "Three"]);
+        assert_eq!(edit.prompt, 1);
+        assert_eq!(
+            store.load(id).unwrap().rows,
+            rows,
+            "recalling removes nothing"
+        );
+        store.finish_edit(id, &edit, "session").unwrap();
+        assert_eq!(store.load(id).unwrap().rows, rows[..2]);
+        let context = store.setting(&format!("mono-context:{id}")).unwrap();
+        assert_eq!(context.as_deref(), Some(""));
+    }
+
+    #[test]
     fn preparing_and_cancelling_an_edit_leaves_all_rows_intact() {
         let (store, id, rows) = fixture();
         let edit = store
-            .prepare_edit_last_turn(id, &rows, Some("turn"))
+            .prepare_edit(id, &rows, last_prompt(&rows), Some("turn"))
             .unwrap();
         assert_eq!(edit.start, 2);
-        assert_eq!(edit.prompt, "Edit me");
+        assert_eq!(edit.text, "Edit me");
         assert_eq!(store.load(id).unwrap().rows, rows);
     }
     #[test]
     fn confirmed_edit_truncates_exactly_the_last_turn_and_rebinds_forks() {
         let (mut store, id, rows) = fixture();
         let edit = store
-            .prepare_edit_last_turn(id, &rows, Some("turn"))
+            .prepare_edit(id, &rows, last_prompt(&rows), Some("turn"))
             .unwrap();
-        store.finish_edit_last_turn(id, &edit, "fork").unwrap();
+        store.finish_edit(id, &edit, "fork").unwrap();
         assert_eq!(store.load(id).unwrap().rows, rows[..2]);
         assert_eq!(
             store.sessions().unwrap()[0].provider_id.as_deref(),
@@ -302,16 +374,16 @@ mod tests {
     fn late_rows_or_provider_binding_changes_are_never_overwritten() {
         let (mut store, id, rows) = fixture();
         let edit = store
-            .prepare_edit_last_turn(id, &rows, Some("turn"))
+            .prepare_edit(id, &rows, last_prompt(&rows), Some("turn"))
             .unwrap();
         store.provider_id(id, "another-thread").unwrap();
-        assert!(store.finish_edit_last_turn(id, &edit, "fork").is_err());
+        assert!(store.finish_edit(id, &edit, "fork").is_err());
         assert_eq!(store.load(id).unwrap().rows, rows);
         store.provider_id(id, "thread").unwrap();
         let mut changed = rows.clone();
         changed[3].text = "Another window".into();
         store.write_rows(id, 3, &changed[3..]).unwrap();
-        assert!(store.finish_edit_last_turn(id, &edit, "fork").is_err());
+        assert!(store.finish_edit(id, &edit, "fork").is_err());
         assert_eq!(store.load(id).unwrap().rows, changed);
     }
     #[test]
@@ -334,11 +406,11 @@ mod tests {
         );
         store.save_agent_settings(id, &settings).unwrap();
         let edit = store
-            .prepare_edit_last_turn(id, &rows, Some("turn"))
+            .prepare_edit(id, &rows, last_prompt(&rows), Some("turn"))
             .unwrap();
-        assert_eq!(edit.prompt, "Latest steer");
+        assert_eq!(edit.text, "Latest steer");
         assert_eq!(edit.start, 2);
-        store.finish_edit_last_turn(id, &edit, "thread").unwrap();
+        store.finish_edit(id, &edit, "thread").unwrap();
         assert_eq!(store.load(id).unwrap().rows, rows[..2]);
         assert!(store.agent_settings(id).unwrap().unwrap().turns.is_empty());
     }
@@ -354,7 +426,7 @@ mod tests {
             rows[2].text = format!("Describe image\n\n[photo.png](<{path}>)");
             store.write_rows(id, 2, &rows[2..]).unwrap();
             assert!(store
-                .prepare_edit_last_turn(id, &rows, Some("turn"))
+                .prepare_edit(id, &rows, last_prompt(&rows), Some("turn"))
                 .unwrap_err()
                 .contains("attachment manifest"));
             assert_eq!(store.load(id).unwrap().rows, rows);
@@ -379,18 +451,26 @@ mod tests {
         transcript.append("Prompt");
         store.write_rows(session.id, 0, &transcript.rows).unwrap();
         let edit = store
-            .prepare_edit_last_turn(session.id, &transcript.rows, None)
+            .prepare_edit(
+                session.id,
+                &transcript.rows,
+                last_prompt(&transcript.rows),
+                None,
+            )
             .unwrap();
         store.provider_id(session.id, "another-session").unwrap();
-        assert!(store
-            .finish_edit_last_turn(session.id, &edit, "fork")
-            .is_err());
+        assert!(store.finish_edit(session.id, &edit, "fork").is_err());
         assert!(store.edit_recovery_reason(session.id).unwrap().is_some());
         drop(store);
         let reopened = Store::open(&path).unwrap();
         assert!(reopened.edit_recovery_reason(session.id).unwrap().is_some());
         assert!(reopened
-            .prepare_edit_last_turn(session.id, &transcript.rows, None)
+            .prepare_edit(
+                session.id,
+                &transcript.rows,
+                last_prompt(&transcript.rows),
+                None
+            )
             .is_err());
         assert_eq!(reopened.load(session.id).unwrap().rows, transcript.rows);
     }

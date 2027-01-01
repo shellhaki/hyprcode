@@ -2,6 +2,38 @@
 use super::*;
 use base64::Engine;
 
+fn user_messages(list: &Value) -> Vec<(String, String)> {
+    let mut messages: Vec<_> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let info = row.get("info").unwrap_or(row);
+            if info["role"] != "user" && info["type"] != "user" {
+                return None;
+            }
+            let text = match info["text"].as_str() {
+                Some(text) => text.to_owned(),
+                // Version 1 keeps the words in parts.
+                None => row["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            let created = info["time"]["created"].as_f64().unwrap_or(0.);
+            Some((created, info["id"].as_str()?.to_owned(), text))
+        })
+        .collect();
+    messages.sort_by(|a, b| a.0.total_cmp(&b.0));
+    messages
+        .into_iter()
+        .map(|(_, id, text)| (id, text))
+        .collect()
+}
+
 #[derive(Clone)]
 pub(super) struct Client {
     pub url: String,
@@ -343,6 +375,15 @@ impl Client {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| "OpenCode returned no session id".into())
+    }
+    /// The session's user messages as `(id, text)`, oldest first.
+    pub fn user_messages(&self, session: &str) -> Result<Vec<(String, String)>, String> {
+        let mut path = self.path(&format!("/session/{}/message", encode(session)));
+        if self.v2 {
+            // One page, 200 at most; the default one also counts replies.
+            path.push_str("?type=user&order=desc&limit=200");
+        }
+        Ok(user_messages(&self.request("GET", &path, None)?))
     }
     pub fn revert(&self, session: &str, message: &str) -> Result<(), String> {
         let base = format!("/session/{}", encode(session));
@@ -686,5 +727,27 @@ impl Read for HttpBody {
             self.separator = true;
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn both_versions_list_user_messages_oldest_first() {
+        let v2 = json!([
+            {"id":"b","type":"user","text":"Two","time":{"created":2}},
+            {"id":"x","type":"assistant","time":{"created":1.5}},
+            {"id":"a","type":"user","text":"One","time":{"created":1}},
+        ]);
+        let v1 = json!([
+            {"info":{"id":"a","role":"user","time":{"created":1}},"parts":[{"type":"text","text":"One"}]},
+            {"info":{"id":"x","role":"assistant","time":{"created":1.5}},"parts":[]},
+            {"info":{"id":"b","role":"user","time":{"created":2}},"parts":[{"type":"file"},{"type":"text","text":"Two"}]},
+        ]);
+        let expected = [("a", "One"), ("b", "Two")].map(|(id, text)| (id.into(), text.into()));
+        assert_eq!(user_messages(&v2), expected);
+        assert_eq!(user_messages(&v1), expected);
     }
 }

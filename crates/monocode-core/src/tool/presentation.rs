@@ -221,7 +221,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         .filter(|s| !s.is_empty());
     let background = records
         .iter()
-        .any(|v| v["background"].as_bool() == Some(true));
+        .any(|v| v["background"] == true || v["run_in_background"] == true);
     let mut shown = ToolPresentation {
         action: match name.as_str() {
             "read" => "Read",
@@ -1208,6 +1208,14 @@ mod tests {
         assert_eq!(shown.action, "Run");
         assert!(shown.background);
         assert_eq!(shown.command.as_deref(), Some("cargo test"));
+
+        // Claude Code's name for it.
+        let shown = call(
+            "Bash",
+            json!({"command":"cargo test", "run_in_background": true}),
+        )
+        .presentation();
+        assert!(shown.background);
 
         let shown = call("Bash", json!({"command":"cargo test"})).presentation();
         assert!(!shown.background);

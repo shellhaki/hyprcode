@@ -5,6 +5,12 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 
 ## [Unreleased]
 
+- Open any command to read all of it and its output, while it runs or after. Thanks to @MatrixTechTeam.
+- Commands that run in the background say so, and the step counts them.
+- Edit any message you sent, not only the last one, also in a Cot's chat. Sending the edit removes everything after that message. This works with Codex, OpenCode, Pi and omp; for other agents the button says why not.
+- OpenCode 1 also undoes the file changes made after that message. OpenCode 2 leaves your files alone.
+- Tap or click a message to show its buttons, so they work without a mouse.
+
 ## [0.1.2] - 2027-01-01
 
 - Change access while an agent works. OpenCode, Claude Code and agents that support it follow at once; for the others you see that it starts with the next message.

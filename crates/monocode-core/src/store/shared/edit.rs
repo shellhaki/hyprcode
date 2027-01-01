@@ -31,7 +31,7 @@ impl Store {
                 .any(|block| block["draft"] == true)
         {
             return Err(
-                "Clear queued messages and saved drafts before editing the last message".into(),
+                "Clear queued messages and saved drafts before editing a sent message".into(),
             );
         }
         Ok(())
@@ -40,6 +40,7 @@ impl Store {
         &self,
         id: i64,
         expected: &[Row],
+        turn: usize,
         turn_id: Option<&str>,
     ) -> Result<EditSnapshot, String> {
         self.shared_writable()?;
@@ -50,7 +51,7 @@ impl Store {
             .find(|s| s.id == id)
             .ok_or("Conversation no longer exists")?;
         if !crate::provider::supports_rewind(crate::provider::Kind::from_id(&session.provider)) {
-            return Err("This provider does not support editing the last turn".into());
+            return Err("This provider does not support editing sent messages".into());
         }
         let blocks = self.shared_blocks(id)?;
         if self
@@ -64,11 +65,22 @@ impl Store {
         if rows != expected {
             return Err("Conversation changed; reopen it before editing".into());
         }
-        let latest = blocks
-            .iter()
-            .rposition(|b| b["role"] == "user" && b["internal"] != true && b["draft"] != true)
-            .ok_or("No user message to edit")?;
-        let block = &blocks[latest];
+        let (prompts, prompt) =
+            super::super::edit::sent_prompts(&rows, turn).ok_or("No user message to edit")?;
+        // The block whose rows start at `turn`.
+        let mut row = 0;
+        let mut found = None;
+        for (index, block) in blocks.iter().enumerate() {
+            let sent =
+                block["role"] == "user" && block["internal"] != true && block["draft"] != true;
+            if row == turn && sent {
+                found = Some(index);
+                break;
+            }
+            row += blocks::project(std::slice::from_ref(block))?.len();
+        }
+        let target = found.ok_or("No user message to edit")?;
+        let block = &blocks[target];
         if ["secondOpinion", "noteCard", "ciContext"]
             .iter()
             .any(|field| !block[*field].is_null())
@@ -81,12 +93,12 @@ impl Store {
             .filter(|id| !id.trim().is_empty())
             .map(str::to_owned);
         let settings = self.agent_settings(id)?.unwrap_or_default();
-        let mut first = latest;
+        let mut first = target;
         if session.provider == "codex" {
             let exact = provider_turn_id
                 .as_deref()
                 .ok_or("Codex did not expose an exact user turn to edit")?;
-            for index in (0..latest).rev() {
+            for index in (0..target).rev() {
                 let prior = &blocks[index];
                 if prior["role"] == "user" {
                     if prior["providerTurnId"].as_str() != Some(exact) {
@@ -102,7 +114,7 @@ impl Store {
                     super::super::edit::codex_turn_start(&rows, &settings, exact)
                 {
                     let mut offset = 0;
-                    for (index, candidate) in blocks.iter().enumerate().take(latest + 1) {
+                    for (index, candidate) in blocks.iter().enumerate().take(target + 1) {
                         if offset == row_start
                             && candidate["role"] == "user"
                             && candidate["internal"] != true
@@ -129,9 +141,9 @@ impl Store {
             }
         }
         let start = blocks::project(&blocks[..first])?.len();
-        let mut prompt = block["text"].as_str().unwrap_or("").to_owned();
+        let mut text = block["text"].as_str().unwrap_or("").to_owned();
         if block["monocode"] == true {
-            prompt = format!("/operator {prompt}");
+            text = format!("/operator {text}");
         }
         let attachments = block["attachments"]
             .as_array()
@@ -144,21 +156,23 @@ impl Store {
                     .ok_or("An original attachment cannot be restored safely".to_owned())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if attachments.is_empty() && super::super::edit::untracked_attachment_tail(&prompt) {
+        if attachments.is_empty() && super::super::edit::untracked_attachment_tail(&text) {
             return Err("This message has attachment links without a saved attachment manifest and cannot be edited safely".into());
         }
-        if prompt.trim().is_empty() && attachments.is_empty() {
+        if text.trim().is_empty() && attachments.is_empty() {
             return Err("No editable prompt text or attachments".into());
         }
         Ok(EditSnapshot {
             start,
-            prompt,
+            text,
             attachments,
             provider_turn_id,
             provider_id: session.provider_id.ok_or("No provider session to edit")?,
             account_id: settings.account.id,
             cwd: settings.worktree_cwd.unwrap_or(session.cwd),
             rows,
+            prompts,
+            prompt,
             blocks: Some(blocks),
             block_start: first,
             provider: session.provider,
@@ -172,7 +186,7 @@ impl Store {
     ) -> Result<(), String> {
         self.shared_writable()?;
         let tx = sql(self.conn.unchecked_transaction())?;
-        self.validate_edit_last_turn(id, edit)?;
+        self.validate_edit(id, edit)?;
         let blocks = edit
             .blocks
             .as_ref()
@@ -213,6 +227,11 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn last_prompt(rows: &[Row]) -> usize {
+        rows.iter()
+            .rposition(|row| row.first && row.role == "user")
+            .unwrap()
+    }
 
     fn fixture(blocks: Value) -> (Store, i64) {
         let store = Store::open_monocode(Path::new(":memory:")).unwrap();
@@ -222,6 +241,25 @@ mod tests {
             .shared_store_blocks(session.id, blocks.as_array().unwrap())
             .unwrap();
         (store, session.id)
+    }
+    #[test]
+    fn an_earlier_message_is_recalled_from_its_own_block() {
+        let (mut store, id) = fixture(json!([
+            {"id":"a","role":"user","text":"One","attachments":[{"path":"/tmp/one.png"}]},
+            {"id":"b","role":"assistant","text":"First"},
+            {"id":"c","role":"user","text":"Two","providerTurnId":"turn-2","attachments":[{"path":"/tmp/two.png"}]},
+            {"id":"d","role":"assistant","text":"Second"},
+            {"id":"e","role":"user","text":"Three","providerTurnId":"turn-3"},
+        ]));
+        let rows = store.load(id).unwrap().rows;
+        let turn = rows.iter().position(|row| row.text == "Two").unwrap();
+        let edit = store.prepare_edit(id, &rows, turn, None).unwrap();
+        assert_eq!(edit.text, "Two");
+        assert_eq!(edit.attachments, [PathBuf::from("/tmp/two.png")]);
+        assert_eq!(edit.provider_turn_id.as_deref(), Some("turn-2"));
+        assert_eq!((edit.prompts.len(), edit.prompt), (3, 1));
+        store.finish_edit(id, &edit, "thread").unwrap();
+        assert_eq!(store.load(id).unwrap().rows, rows[..turn]);
     }
     #[test]
     fn rich_prefix_and_hidden_metadata_survive_grouped_codex_turn_replacement() {
@@ -237,15 +275,17 @@ mod tests {
         ]);
         let (mut store, id) = fixture(blocks.clone());
         let rows = store.load(id).unwrap().rows;
-        let edit = store.prepare_edit_last_turn(id, &rows, None).unwrap();
+        let edit = store
+            .prepare_edit(id, &rows, last_prompt(&rows), None)
+            .unwrap();
         assert_eq!(edit.start, 2);
-        assert_eq!(edit.prompt, "Edited follow-up");
+        assert_eq!(edit.text, "Edited follow-up");
         assert_eq!(edit.attachments, vec![PathBuf::from("/tmp/image.png")]);
         assert_eq!(
             store.shared_blocks(id).unwrap(),
             blocks.as_array().unwrap().to_vec()
         );
-        store.finish_edit_last_turn(id, &edit, "thread").unwrap();
+        store.finish_edit(id, &edit, "thread").unwrap();
         assert_eq!(
             store.shared_blocks(id).unwrap(),
             blocks.as_array().unwrap()[..3]
@@ -263,11 +303,13 @@ mod tests {
             {"id":"answer","role":"assistant","text":"Answer","future":"first"}
         ]));
         let rows = store.load(id).unwrap().rows;
-        let edit = store.prepare_edit_last_turn(id, &rows, None).unwrap();
+        let edit = store
+            .prepare_edit(id, &rows, last_prompt(&rows), None)
+            .unwrap();
         let mut newer = store.shared_blocks(id).unwrap();
         newer[1]["future"] = json!("another window");
         store.shared_store_blocks(id, &newer).unwrap();
-        assert!(store.finish_edit_last_turn(id, &edit, "fork").is_err());
+        assert!(store.finish_edit(id, &edit, "fork").is_err());
         assert_eq!(store.shared_blocks(id).unwrap(), newer);
         assert_eq!(
             store.sessions().unwrap()[0].provider_id.as_deref(),
@@ -284,7 +326,9 @@ mod tests {
         ] {
             let (store, id) = fixture(blocks.clone());
             let rows = store.load(id).unwrap().rows;
-            assert!(store.prepare_edit_last_turn(id, &rows, None).is_err());
+            assert!(store
+                .prepare_edit(id, &rows, last_prompt(&rows), None)
+                .is_err());
             assert_eq!(
                 store.shared_blocks(id).unwrap(),
                 blocks.as_array().unwrap().to_vec()
@@ -296,7 +340,9 @@ mod tests {
         let (mut store, id) =
             fixture(json!([{"role":"user","id":"u","text":"Prompt","providerTurnId":"turn"}]));
         let rows = store.load(id).unwrap().rows;
-        let edit = store.prepare_edit_last_turn(id, &rows, None).unwrap();
+        let edit = store
+            .prepare_edit(id, &rows, last_prompt(&rows), None)
+            .unwrap();
         let queue = crate::follow_up::State {
             revision: 1,
             messages: vec![crate::follow_up::Message {
@@ -307,7 +353,7 @@ mod tests {
             ..Default::default()
         };
         store.save_follow_ups(id, &queue).unwrap();
-        assert!(store.finish_edit_last_turn(id, &edit, "fork").is_err());
+        assert!(store.finish_edit(id, &edit, "fork").is_err());
         assert_eq!(store.load(id).unwrap().rows, rows);
         assert_eq!(
             store.follow_ups(id).unwrap().messages[0].text,

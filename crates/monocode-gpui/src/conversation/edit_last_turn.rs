@@ -1,4 +1,5 @@
-//! Last-turn editing recalls first, and rewinds only when the user resubmits.
+//! Editing a sent message recalls it first, and rewinds only when the user
+//! resubmits. Everything after the message goes with it.
 use super::*;
 use monocode_core::{provider, store::EditSnapshot, transcript::Row};
 use std::path::PathBuf;
@@ -15,10 +16,14 @@ impl State {
     pub(super) fn pending(&self) -> bool {
         self.active || self.prepared.is_some() || self.blocked
     }
+    /// The agent or the saved history is being read or changed right now.
+    pub(super) fn working(&self) -> bool {
+        self.active
+    }
 }
 
-fn latest_user(rows: &[Row]) -> Option<usize> {
-    rows.iter().rposition(|row| row.first && row.role == "user")
+fn is_sent(row: &Row) -> bool {
+    row.first && row.role == "user"
 }
 impl Conversation {
     pub(super) fn cancel_edit_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
@@ -59,7 +64,6 @@ impl Conversation {
             && !self.busy
             && !self.stopping
             && !self.editing_last_turn.pending()
-            && self.settings.mono.is_none()
             && !self.settings.worktree_removed
             && provider::supports_rewind(Kind::from_id(&self.summary.provider))
             && !self.account_switching
@@ -80,30 +84,55 @@ impl Conversation {
             && !self.input.read(cx).is_composing()
             && self.attachments.is_empty()
     }
-    pub(super) fn begin_edit_last_turn(
+    /// What to say when an edit can't start now.
+    fn edit_refusal(&self, cx: &gpui::App) -> Option<String> {
+        let kind = Kind::from_id(&self.summary.provider);
+        let waiting = |id: &String| !self.mono_ui.delivered.contains(id);
+        Some(if self.is_remote() {
+            "Editing a sent message is not supported by this remote host.".into()
+        } else if !provider::supports_rewind(kind) {
+            format!("{} can't go back to a sent message.", kind.label())
+        } else if self.busy || self.stopping {
+            "Wait for this turn to end, then edit.".into()
+        } else if !self.input.read(cx).content.is_empty() || !self.attachments.is_empty() {
+            "Send or clear the message you are writing first.".into()
+        } else if self.mono_ui.pending.iter().any(|m| waiting(&m.id)) || !self.can_prepare_edit(cx)
+        {
+            "This message can't be edited right now.".into()
+        } else {
+            return None;
+        })
+    }
+    pub(super) fn begin_edit(
         &mut self,
-        turn: usize,
+        turn: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_remote() {
-            self.status = "Editing the last message is not supported by this remote host.".into();
+        // The action is tied to a painted source row. A history restoration may
+        // replace that row, so never replay this intent against an empty cache.
+        if let Some(reason) = self.edit_refusal(cx) {
+            self.status = reason;
             cx.notify();
             return;
         }
-        // The action is tied to a painted source row. A history restoration may
-        // replace that row, so never replay this intent against an empty cache.
-        if !self.can_prepare_edit(cx) {
+        let Some(turn) = turn else {
+            self.status = "This message is too far back to edit.".into();
+            cx.notify();
             return;
-        }
+        };
         let rows = self.transcript.read(cx).source_rows().to_vec();
-        if latest_user(&rows) != Some(turn) {
+        if !rows.get(turn).is_some_and(is_sent) {
             return;
         }
+        let next = (turn + 1..rows.len())
+            .find(|&at| is_sent(&rows[at]))
+            .unwrap_or(rows.len());
         let exact = self
             .settings
             .turns
             .iter()
+            .filter(|(row, _)| (turn + 1..=next).contains(*row))
             .max_by_key(|(row, _)| **row)
             .and_then(|(_, info)| info.provider_turn_id.clone());
         self.editing_last_turn.active = true;
@@ -112,9 +141,9 @@ impl Conversation {
         let store = self.store.clone();
         let id = self.summary.id;
         let binding = self.summary.provider_id.clone();
-        let work = cx.background_executor().spawn(async move {
-            locked(&store)?.prepare_edit_last_turn(id, &rows, exact.as_deref())
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.prepare_edit(id, &rows, turn, exact.as_deref()) });
         window.focus(&self.input.focus_handle(cx), cx);
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -130,15 +159,21 @@ impl Conversation {
                             && !this.input.read(cx).is_composing() =>
                     {
                         this.input
-                            .update(cx, |input, cx| input.set_text(edit.prompt.clone(), cx));
+                            .update(cx, |input, cx| input.set_text(edit.text.clone(), cx));
                         this.attachments = edit.attachments.clone();
+                        let last = edit.prompt + 1 == edit.prompts.len();
                         this.editing_last_turn.prepared = Some(edit);
-                        this.status = "Editing last message — send to replace its turn".into();
+                        this.status = if last {
+                            "Editing. Sending replaces the reply."
+                        } else {
+                            "Editing. Sending removes everything after it."
+                        }
+                        .into();
                     }
                     Ok(_) => {
                         this.status = "Composer or conversation changed; edit cancelled".into()
                     }
-                    Err(error) => this.status = format!("Could not edit last message: {error}"),
+                    Err(error) => this.status = format!("Could not edit this message: {error}"),
                 }
                 if !this.editing_last_turn.pending() {
                     this.run_history_actions(cx);
@@ -252,13 +287,17 @@ impl Conversation {
         // Keep the visible draft in place until confirmation, including on a
         // rejected RPC. IME composition was checked before making it read-only.
         self.input.update(cx, |input, _| input.set_read_only(true));
-        self.status = "Rewinding last turn…".into();
+        self.status = "Going back to this message…".into();
         let store = self.store.clone();
         let id = self.summary.id;
         let work = cx.background_executor().spawn(async move {
             monocode_core::composer::validate_attachments(&checked_attachments)?;
-            locked(&store)?.validate_edit_last_turn(id, &edit)?;
-            let binding = match provider::rewind_last_turn(request, edit.provider_turn_id.as_deref()) {
+            locked(&store)?.validate_edit(id, &edit)?;
+            let prompts = provider::Prompts {
+                texts: edit.prompts.clone(),
+                target: edit.prompt,
+            };
+            let binding = match provider::rewind(request, edit.provider_turn_id.as_deref(), &prompts) {
                 Ok(binding)=>binding,
                 Err(error)=> {
                     if error.provider_may_have_changed {
@@ -269,7 +308,7 @@ impl Conversation {
                 }
             };
             // Provider confirmation is the only path to the destructive write.
-            match locked(&store)?.finish_edit_last_turn(id, &edit, &binding) {
+            match locked(&store)?.finish_edit(id, &edit, &binding) {
                 Ok(()) => Ok((edit, binding)),
                 Err(error) => Err(format!(
                     "Provider recovery required: Provider rewound, but local history changed: {error}"
@@ -290,6 +329,7 @@ impl Conversation {
                         this.summary.has_messages = edit.start > 0;
                         this.context = None;
                         if this.input.read(cx).content.as_str() == prompt && this.attachments == attachments {
+                            this.status = "Ready".into();
                             // Normal submit still owns mode commands, attachments,
                             // account checks, durable acceptance and failure recovery.
                             this.send(cx);
@@ -306,7 +346,7 @@ impl Conversation {
                             this.editing_last_turn.prepared = None;
                             this.status = format!("{error}. Start a new conversation; your edited draft is preserved here.");
                         } else {
-                            this.status = format!("Could not rewind last turn: {error}. Your edited prompt is preserved.");
+                            this.status = format!("Could not go back to this message: {error}. Your edited prompt is preserved.");
                         }
                     }
                 }
@@ -341,7 +381,7 @@ impl Conversation {
             self.follow_ups.state.messages.push(message);
         }
         self.save_follow_ups(cx);
-        self.status = "Last turn rewound; the edited prompt was saved as a draft because the composer changed".into();
+        self.status = "The chat went back; the edited prompt was saved as a draft because the composer changed".into();
     }
 }
 
@@ -351,6 +391,74 @@ mod tests {
     use gpui::TestAppContext;
     use monocode_core::{store::Store, transcript::Transcript};
     use std::sync::Mutex;
+    #[gpui::test]
+    fn an_edit_says_why_it_cannot_start_and_recalls_an_earlier_message(cx: &mut TestAppContext) {
+        cx.update(crate::input::bind);
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut session = store.create("opencode", "/project").unwrap();
+        store.provider_id(session.id, "session").unwrap();
+        session.provider_id = Some("session".into());
+        let mut transcript = Transcript::default();
+        for (role, text) in [
+            ("user", "One"),
+            ("assistant", "First"),
+            ("user", "Two"),
+            ("assistant", "Second"),
+        ] {
+            transcript.begin(role);
+            transcript.append(text);
+        }
+        store.write_rows(session.id, 0, &transcript.rows).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.add_window(|_, cx| Conversation::new(session, store, cx));
+        let status = |turn, cx: &mut TestAppContext| {
+            window
+                .update(cx, |chat, window, cx| {
+                    chat.begin_edit(turn, window, cx);
+                    chat.status.clone()
+                })
+                .unwrap()
+        };
+        let with = |cx: &mut TestAppContext, change: fn(&mut Conversation, &mut Context<_>)| {
+            window.update(cx, |chat, _, cx| change(chat, cx)).unwrap()
+        };
+        window
+            .update(cx, |chat, _, cx| {
+                chat.loaded = true;
+                chat.transcript
+                    .update(cx, |view, cx| view.patch(0, transcript.rows.clone(), cx));
+                chat.summary.provider = "claude".into();
+            })
+            .unwrap();
+        assert!(status(Some(0), cx).ends_with("can't go back to a sent message."));
+        with(cx, |chat, _| chat.summary.provider = "opencode".into());
+        assert!(status(None, cx).contains("too far back"));
+        with(cx, |chat, cx| {
+            chat.input
+                .update(cx, |input, cx| input.set_text("Draft".into(), cx))
+        });
+        assert!(status(Some(0), cx).contains("clear the message"));
+        with(cx, |chat, cx| {
+            chat.input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            // A Cot's chat edits the same way.
+            chat.settings.mono = Some(monocode_core::agent::MonoContext {
+                mono: Default::default(),
+                root: "/fixture".into(),
+                executable: "/fixture/app".into(),
+            });
+        });
+        status(Some(0), cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |chat, _, cx| {
+                assert_eq!(chat.input.read(cx).content, "One");
+                assert!(chat.status.contains("removes everything after it"));
+                assert_eq!(chat.transcript.read(cx).source_rows(), transcript.rows);
+                assert!(chat.cancel_edit_last_turn(cx));
+            })
+            .unwrap();
+    }
     #[gpui::test]
     fn cancelled_recall_preserves_history_and_native_provider_binding(cx: &mut TestAppContext) {
         let mut store = Store::open(Path::new(":memory:")).unwrap();
@@ -364,7 +472,7 @@ mod tests {
         transcript.append("Answer");
         store.write_rows(session.id, 0, &transcript.rows).unwrap();
         let edit = store
-            .prepare_edit_last_turn(session.id, &transcript.rows, Some("turn"))
+            .prepare_edit(session.id, &transcript.rows, 0, Some("turn"))
             .unwrap();
         let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
         chat.update(cx, |chat, cx| {
@@ -425,7 +533,7 @@ mod tests {
         transcript.append("Answer");
         store.write_rows(session.id, 0, &transcript.rows).unwrap();
         let edit = store
-            .prepare_edit_last_turn(session.id, &transcript.rows, Some("turn"))
+            .prepare_edit(session.id, &transcript.rows, 0, Some("turn"))
             .unwrap();
         let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
         chat.update(cx, |chat, cx| {
@@ -464,14 +572,10 @@ mod tests {
         transcript.append("Original");
         store.write_rows(session.id, 0, &transcript.rows).unwrap();
         let edit = store
-            .prepare_edit_last_turn(session.id, &transcript.rows, None)
+            .prepare_edit(session.id, &transcript.rows, 0, None)
             .unwrap();
         store.provider_id(session.id, "changed").unwrap();
-        assert!(
-            store
-                .finish_edit_last_turn(session.id, &edit, "fork")
-                .is_err()
-        );
+        assert!(store.finish_edit(session.id, &edit, "fork").is_err());
         let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
         chat.update(cx, |chat, cx| {
             chat.loaded = true;

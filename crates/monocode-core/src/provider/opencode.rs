@@ -744,7 +744,7 @@ fn catalog_row(id: &str, row: &Value, provider: Option<&str>, agents: &[Value]) 
 }
 pub(super) fn rewind(
     request: &Request,
-    _before_turn: Option<&str>,
+    prompts: &rewind::Prompts,
 ) -> Result<String, rewind::RewindError> {
     let cancel = AtomicBool::new(false);
     let session = request
@@ -757,34 +757,8 @@ pub(super) fn rewind(
     forget_session(session, &request.settings.account.id, &request.cwd);
     let v2 = generation(request, &cancel)?;
     let (client, server) = connect(request, &cancel, v2)?;
-    let messages = client.request(
-        "GET",
-        &client.path(&format!("/session/{}/message", client::encode(session))),
-        None,
-    )?;
-    let mut candidates: Vec<_> = messages
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let info = row.get("info").unwrap_or(row);
-            if info["role"] == "user" || info["type"] == "user" {
-                info["id"]
-                    .as_str()
-                    .map(|id| (id.to_owned(), info["time"]["created"].as_f64()))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if candidates.iter().all(|(_, time)| time.is_some()) {
-        candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    }
-    let message = candidates
-        .last()
-        .map(|(id, _)| id)
-        .ok_or("OpenCode did not expose the last user message")?;
-    let result = client.revert(session, message);
+    let message = rewind::locate(&client.user_messages(session)?, prompts)?;
+    let result = client.revert(session, &message);
     result.map_err(|message| rewind::RewindError {
         message,
         provider_may_have_changed: true,

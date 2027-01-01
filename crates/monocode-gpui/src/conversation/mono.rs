@@ -190,7 +190,10 @@ impl Conversation {
             .update(cx, |t, cx| t.set_pending(pending, cx));
     }
     pub(crate) fn mono_dispatch(&mut self, message: &Message, cx: &mut Context<Self>) -> bool {
-        if self.mono_ui.delivered.contains(&message.id) || (self.busy && message.internal) {
+        if self.mono_ui.delivered.contains(&message.id)
+            || (self.busy && message.internal)
+            || self.editing_last_turn.working()
+        {
             return false;
         }
         // Its own turn is already running and hasn't reported it delivered.

@@ -15,8 +15,10 @@ pub(crate) enum Request {
     QuoteSelection {
         text: String,
     },
-    EditLastTurn {
-        turn: usize,
+    /// Edit the message that starts at row `turn`; `None` for one above the
+    /// loaded history.
+    EditPrompt {
+        turn: Option<usize>,
     },
     Draft {
         send: bool,

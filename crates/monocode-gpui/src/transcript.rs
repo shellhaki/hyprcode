@@ -693,6 +693,9 @@ pub(crate) struct TranscriptView {
     hovered_turn: Option<(usize, Instant)>,
     /// The prompt message whose copy action shows.
     hovered_prompt: Option<usize>,
+    /// The message last tapped or clicked, by the row its actions belong to.
+    /// A finger can't hover, so its actions stay until something else is.
+    tapped: Option<usize>,
     /// The prompt whose action strip the pointer is on. The strip hangs
     /// below the row's hitbox, so leaving the row must not hide it.
     hovered_prompt_actions: Option<usize>,
@@ -1055,7 +1058,7 @@ impl TranscriptView {
             Some((hovered, since)) if hovered == turn => {
                 (since.elapsed().as_secs_f32() / HOVER_FADE).min(1.)
             }
-            _ if copied || pending => 1.,
+            _ if copied || pending || self.tapped == Some(turn) => 1.,
             _ => 0.,
         };
         let completed_at = self
@@ -1381,34 +1384,28 @@ impl TranscriptView {
                     cx.notify();
                 })),
             )
-            .when(
-                !self.mono
-                    && !self.side_question
-                    && !self.streaming
-                    && monocode_core::provider::supports_rewind(
-                        monocode_core::provider::Kind::from_id(&self.provider),
+            .when(!self.side_question && !self.streaming, |d| {
+                // An agent that can't go back keeps the button: it says why.
+                let able = monocode_core::provider::supports_rewind(
+                    monocode_core::provider::Kind::from_id(&self.provider),
+                );
+                d.child(
+                    response_actions::button(
+                        start,
+                        "edit-message",
+                        "Edit message",
+                        "pencil",
+                        false,
                     )
-                    && start >= base
-                    && self
-                        .source
-                        .iter()
-                        .rposition(|row| row.first && row.role == "user")
-                        == Some(start),
-                |d| {
-                    d.child(
-                        response_actions::button(
-                            start,
-                            "edit-last-message",
-                            "Edit last message",
-                            "pencil",
-                            false,
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ResponseRequest::EditLastTurn { turn: start - base })
-                        })),
-                    )
-                },
-            )
+                    .debug_selector(move || format!("edit-message-{start}"))
+                    .when(!able, |d| d.opacity(0.5))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ResponseRequest::EditPrompt {
+                            turn: start.checked_sub(base),
+                        })
+                    })),
+                )
+            })
             .when_some(sent_at, |d, at| {
                 let label = dates::full_stamp(at);
                 d.child(
@@ -1440,6 +1437,14 @@ impl TranscriptView {
             })
             .into_any_element()
     }
+    fn prompt_actions_shown(&self, start: usize) -> bool {
+        [
+            self.hovered_prompt,
+            self.hovered_prompt_actions,
+            self.tapped,
+        ]
+        .contains(&Some(start))
+    }
     /// `.transcript-turn:hover` shows the reply's actions; hovering a prompt
     /// shows only its own.
     fn mono_hover(
@@ -1451,6 +1456,10 @@ impl TranscriptView {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
+        let message = if prompt { start } else { turn };
+        if hovered && self.tapped != Some(message) {
+            self.tapped = None;
+        }
         if prompt {
             if hovered {
                 self.hovered_prompt = Some(start);
@@ -2492,6 +2501,7 @@ impl TranscriptView {
             mono_look: None,
             hovered_turn: None,
             hovered_prompt: None,
+            tapped: None,
             hovered_prompt_actions: None,
             hover_rows: HashMap::new(),
             entrances: HashMap::new(),
@@ -5500,10 +5510,7 @@ impl TranscriptView {
                         d.children(self.reaction_badge(message_start))
                     })
                     .when(
-                        user && last
-                            && !stacked
-                            && (self.hovered_prompt == Some(message_start)
-                                || self.hovered_prompt_actions == Some(message_start)),
+                        user && last && !stacked && self.prompt_actions_shown(message_start),
                         |d| d.child(self.prompt_actions(message_start, cx)),
                     );
                 match photo_body {
@@ -5775,6 +5782,11 @@ impl TranscriptView {
                 d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     this.mono_hover(user, message_start, message_turn, key, *hovered, cx)
                 }))
+                .debug_selector(move || format!("message-{message_start}"))
+                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    this.tapped = Some(if user { message_start } else { message_turn });
+                    cx.notify();
+                }))
             })
             .opacity(opacity)
             .child(body)
@@ -5954,6 +5966,8 @@ impl Render for TranscriptView {
             .on_action(cx.listener(Self::open_link_menu))
             .capture_any_mouse_down(cx.listener(
                 |this, event: &gpui::MouseDownEvent, window, cx| {
+                    // A message under the press claims it after this.
+                    this.tapped = None;
                     if event.button == gpui::MouseButton::Right && this.links.open.is_none() {
                         window.focus(this.selection_focus.as_ref().unwrap(), cx);
                     }
@@ -7001,6 +7015,66 @@ mod scroll_tests {
                 view.rebuild(1, cx);
             }).unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn a_tap_shows_a_messages_actions_until_something_else_is_tapped(cx: &mut TestAppContext) {
+        let window = cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = TranscriptView::new();
+                    view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                    view.identity("claude", "Claude");
+                    let rows = vec![
+                        row("user", "One"),
+                        row("assistant", "First"),
+                        row("user", "Two"),
+                        row("assistant", "Second"),
+                    ];
+                    view.patch(0, rows, cx);
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(900.), px(600.)));
+        visual.run_until_parked();
+        let asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let heard = asked.clone();
+        let view = window.root(visual).unwrap();
+        let _edits = visual.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &ResponseRequest, _| {
+                if let ResponseRequest::EditPrompt { turn } = event {
+                    heard.set(*turn);
+                }
+            })
+        });
+        // A finger leaves no pointer behind, so nothing hovers after a tap.
+        let tap = |message: usize, visual: &mut gpui::VisualTestContext| {
+            let at = visual
+                .debug_bounds(["message-0", "", "message-2", "message-3"][message])
+                .unwrap();
+            visual.simulate_click(at.center(), Default::default());
+            visual.simulate_mouse_move(gpui::point(px(-5.), px(-5.)), None, Default::default());
+            visual.run_until_parked();
+        };
+        tap(0, visual);
+        let edit = visual
+            .debug_bounds("edit-message-0")
+            .expect("an earlier message");
+        visual.simulate_click(edit.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(asked.get(), Some(0));
+        tap(2, visual);
+        assert!(visual.debug_bounds("edit-message-0").is_none());
+        assert!(visual.debug_bounds("edit-message-2").is_some());
+        tap(3, visual);
+        assert!(visual.debug_bounds("edit-message-2").is_none());
+        window
+            .update(visual, |view, _, _| assert_eq!(view.tapped, Some(3)))
+            .unwrap();
     }
 
     #[gpui::test]
