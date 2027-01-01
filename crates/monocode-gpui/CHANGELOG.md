@@ -3,7 +3,7 @@
 The app shows the section of its own version under "What's new".
 MonoCode's history, up to the fork, is in [its repository](https://github.com/hardbeat920/monocode/blob/main/CHANGELOG.md).
 
-## [Unreleased]
+## [0.1.3] - 2027-01-01
 
 - A clearer font, Inter, on every system.
 - Three themes, grey, black and white, and one switch that turns glass on or off.
@@ -13,6 +13,8 @@ MonoCode's history, up to the fork, is in [its repository](https://github.com/ha
 - Edit any message you sent, not only the last one, also in a Cot's chat. Sending the edit removes everything after that message. This works with Codex, OpenCode, Pi and omp; for other agents the button says why not.
 - OpenCode 1 also undoes the file changes made after that message. OpenCode 2 leaves your files alone.
 - Tap or click a message to show its buttons, so they work without a mouse.
+- OpenCode 2 no longer asks a second time for HyprCode's own tools.
+- Editing a message no longer fails because the last Codex process is still closing.
 
 ## [0.1.2] - 2027-01-01
 
