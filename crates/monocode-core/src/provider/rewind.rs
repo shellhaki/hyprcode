@@ -151,10 +151,20 @@ pub fn rewind(
     }
     rpc.call("initialize", json!({"clientInfo":{"name":"hyprcode","title":"HyprCode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
     write_json(&mut rpc.wire.stdin, json!({"method":"initialized"}))?;
-    let resumed = rpc.call(
-        "thread/resume",
-        json!({"threadId":session,"cwd":request.cwd}),
-    )?;
+    // The process this chat used until now can take a moment to let go of it.
+    let mut tries = 0;
+    let resumed = loop {
+        match rpc.call(
+            "thread/resume",
+            json!({"threadId":session,"cwd":request.cwd}),
+        ) {
+            Err(error) if tries < 20 && error.message.contains("already has an active writer") => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            result => break result?,
+        }
+    };
     if resumed["thread"]["id"].as_str() != Some(session) {
         return Err("Codex resumed a different thread; history was preserved".into());
     }

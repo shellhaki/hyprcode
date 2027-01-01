@@ -566,9 +566,7 @@ impl State {
                     if let Some(allow) = self.permission_decision(action, interactive) {
                         client.permission(&session, id, allow)?;
                     } else if (client.v2 && action == "subagent")
-                        || permission["metadata"]["command"]
-                            .as_str()
-                            .is_some_and(own_command)
+                        || self.asked_command(permission).is_some_and(own_command)
                         || (matches!(action, "external_directory" | "read")
                             && own_pictures(permission))
                         || permission_scope(action, permission)
@@ -844,6 +842,14 @@ impl State {
             }
         }
     }
+    /// The whole command a permission is about. OpenCode 2 only names the tool
+    /// call, and its `resources` can leave parts of the command out.
+    fn asked_command<'a>(&'a self, permission: &'a Value) -> Option<&'a str> {
+        permission["metadata"]["command"].as_str().or_else(|| {
+            let call = self.parts.get(permission["source"]["id"].as_str()?)?;
+            call["state"]["input"]["command"].as_str()
+        })
+    }
     fn permission_decision(&self, action: &str, interactive: bool) -> Option<bool> {
         let settings = &self.protocol.request.settings;
         let access = settings.host_access();
@@ -1111,6 +1117,23 @@ mod permission_tests {
         ] {
             assert!(!own_command_of(app, other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_command_behind_a_question_comes_from_its_tool_call() {
+        let request = crate::provider::tests::protocol(Kind::OpenCode).request;
+        let mut state = State::new(request, "s".into(), false);
+        let command = "HyprCode tool list > notes.txt";
+        state.parts.insert(
+            "call_1".into(),
+            json!({"state":{"input":{"command":command}}}),
+        );
+        let asked =
+            json!({"resources":["HyprCode tool list"],"source":{"type":"tool","id":"call_1"}});
+        assert_eq!(state.asked_command(&asked), Some(command));
+        let old = json!({"metadata":{"command":"git status"}});
+        assert_eq!(state.asked_command(&old), Some("git status"));
+        assert_eq!(state.asked_command(&json!({"resources":["ls"]})), None);
     }
 
     #[test]
