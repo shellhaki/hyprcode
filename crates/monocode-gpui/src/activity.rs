@@ -134,12 +134,16 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
     let mut commands = 0;
     let mut agents = 0;
     let mut failed_agents = 0;
+    let mut background_running = 0;
     let mut others = 0;
     let mut charts = 0;
     let mut chart_steps = 0;
     let mut current = "think";
     for tool in tools {
         let (action, target) = tool.summary();
+        if action == "Run" && tool.state == ToolState::Running && tool.presentation().background {
+            background_running += 1;
+        }
         let visual = tool.visual_step();
         let kind = match action.as_str() {
             _ if visual.is_some() => "visual",
@@ -206,7 +210,7 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
             format!("{} files", paths.len())
         }
     };
-    let title = order
+    let mut title = order
         .iter()
         .map(|kind| {
             let live = *kind == current;
@@ -279,6 +283,12 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
         })
         .collect::<Vec<String>>()
         .join(" · ");
+    if background_running > 0 {
+        title.push_str(&format!(
+            " · {background_running} background process{} running",
+            if background_running == 1 { "" } else { "es" }
+        ));
+    }
     // React breaks equal call counts towards edit, run, agent, then research.
     let mut dominant = "terminal";
     let mut most = 0;

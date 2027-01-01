@@ -17,6 +17,9 @@ pub struct ToolPresentation {
     /// Top-level `&&`/`||`/`;` steps of an opaque chained command. Empty unless
     /// the command really chains two or more steps.
     pub steps: Vec<CommandStep>,
+    /// Launched in the background: the agent is not blocked on this command
+    /// finishing, so a running one is worth labelling as such.
+    pub background: bool,
 }
 
 /// One step of a chained shell command, captioned like a standalone command.
@@ -85,6 +88,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            background: false,
         };
     }
     if call.is_handoff() {
@@ -103,6 +107,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            background: false,
         };
     }
     if let Some(step) = visual_tool(&call.name) {
@@ -118,6 +123,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            background: false,
         };
     }
     if own_tool(&call.name) == Some(crate::browser::TOOL) {
@@ -131,6 +137,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            background: false,
         };
     }
     if app_tool(&call.name) {
@@ -147,6 +154,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            background: false,
         };
     }
     let mut input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
@@ -211,6 +219,9 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         .as_deref()
         .map(shell_command)
         .filter(|s| !s.is_empty());
+    let background = records
+        .iter()
+        .any(|v| v["background"].as_bool() == Some(true));
     let mut shown = ToolPresentation {
         action: match name.as_str() {
             "read" => "Read",
@@ -228,6 +239,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         command,
         description: None,
         steps: Vec::new(),
+        background,
     };
     if execute {
         shown.description = field(&["description"]).map(|d| d.lines().next().unwrap_or("").into());
@@ -1187,6 +1199,18 @@ mod tests {
         let shown = call("Bash", json!({"command":"cd src && cat a.rs"})).presentation();
         assert_eq!(shown.action, "Read");
         assert!(shown.steps.is_empty());
+    }
+
+    #[test]
+    fn background_flag_is_carried_into_the_presentation() {
+        let shown =
+            call("Bash", json!({"command":"cargo test", "background": true})).presentation();
+        assert_eq!(shown.action, "Run");
+        assert!(shown.background);
+        assert_eq!(shown.command.as_deref(), Some("cargo test"));
+
+        let shown = call("Bash", json!({"command":"cargo test"})).presentation();
+        assert!(!shown.background);
     }
 }
 
