@@ -186,10 +186,12 @@ impl TranscriptView {
         let has_detail = has_error || chain;
         let chips = if chain {
             let mut seen = std::collections::HashSet::new();
+            // A chain of nothing but plumbing still has to say something.
+            let only_noise = shown.steps.iter().all(is_noise);
             let chips: Vec<_> = shown
                 .steps
                 .iter()
-                .filter(|step| !is_noise(step))
+                .filter(|step| only_noise || !is_noise(step))
                 .filter_map(|step| {
                     let (label, path) = match step.action {
                         "Read" | "List" => (
@@ -668,6 +670,29 @@ mod tests {
         visual.run_until_parked();
         let steps = visual.debug_bounds("tool-steps-1").expect("expanded steps");
         assert!(steps.size.height >= px(100.));
+
+        // A chain with only plumbing in it keeps its words.
+        window
+            .update(visual, |view, _, cx| {
+                let mut call = ToolCall::new("quiet", "Bash");
+                call.input = r#"{"command":"sleep 5 && echo done"}"#.into();
+                call.state = ToolState::Completed;
+                let text = serde_json::to_string(&call).unwrap();
+                view.patch(
+                    1,
+                    vec![Row {
+                        role: "tool".into(),
+                        text,
+                        first: true,
+                        sent_at: None,
+                    }],
+                    cx,
+                );
+                view.rebuild(0, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("tool-step-chip-1-0").is_some());
     }
 
     #[gpui::test]

@@ -203,7 +203,8 @@ fn permission_card(action: &str, permission: &Value) -> (String, String) {
         if about.is_empty() {
             about = strings(&permission["patterns"]);
         }
-        detail = about.join("\n");
+        // The card shows a line break as its code, so the parts share a line.
+        detail = about.join(", ");
     }
     // Something we cannot name is shown whole: never ask about nothing.
     if detail.trim().is_empty() {
@@ -1121,6 +1122,8 @@ mod permission_tests {
             detail,
             "git status --short  ·  For this session: git status *"
         );
+        let chain = json!({"resources":["sleep 5","echo done"]});
+        assert_eq!(permission_card("shell", &chain).1, "sleep 5, echo done");
         let old = json!({"id":"per_2","permission":"edit","patterns":["src/a.rs"],"always":["*"]});
         assert_eq!(
             permission_card("edit", &old),
