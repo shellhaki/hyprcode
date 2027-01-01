@@ -179,11 +179,22 @@ impl TranscriptView {
             ToolState::Failed => "Failed",
             ToolState::Cancelled => "Cancelled",
         };
-        // Chained commands and failures share one disclosure: steps, then error.
+        // Chained commands, failures, and single commands share one
+        // disclosure: steps, then the full command and its output. A single
+        // command has no steps, but its truncated caption still owes the
+        // reader the whole command — running or completed.
         let error_key = format!("tool-detail:{start}:{}", tool.id);
         let error_open = self.agent_panels.part_open(&error_key, false);
         let has_error = failed && !tool.output.trim().is_empty();
-        let has_detail = has_error || chain;
+        let command_detail = !chain
+            && shown.action == "Run"
+            && shown
+                .command
+                .as_deref()
+                .is_some_and(|command| !command.is_empty());
+        let full_command = shown.command.clone().unwrap_or_default();
+        let has_output = shown.action == "Run" && !tool.output.trim().is_empty();
+        let has_detail = has_error || chain || command_detail || has_output;
         let chips = if chain {
             let mut seen = std::collections::HashSet::new();
             // A chain of nothing but plumbing still has to say something.
@@ -442,6 +453,19 @@ impl TranscriptView {
                         }),
                 ),
             )
+            .when(shown.background && tool.state == ToolState::Running, |d| {
+                d.child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "tool-background:{identity}"
+                        )))
+                        .debug_selector(move || format!("tool-background-{start}"))
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child("background"),
+                )
+            })
             .when(failed, |d| {
                 d.child(
                     icon("close", 14.)
@@ -460,7 +484,13 @@ impl TranscriptView {
                             .aria_label(format!(
                                 "{} {} for {caption}",
                                 if error_open { "Hide" } else { "Show" },
-                                if has_error { "error details" } else { "steps" }
+                                if has_error {
+                                    "error details"
+                                } else if chain {
+                                    "steps"
+                                } else {
+                                    "command and output"
+                                }
                             ))
                             .p_1()
                             .child(
@@ -521,7 +551,7 @@ impl TranscriptView {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .truncate()
+                                            .flex_1()
                                             .text_color(content(0.6))
                                             .child(command),
                                     )
@@ -546,15 +576,33 @@ impl TranscriptView {
                         )),
                 )
             })
-            .when(has_error && error_open, |d| {
+            .when(command_detail && error_open, |d| {
                 d.child(
                     div()
+                        .debug_selector(move || format!("tool-command-{start}"))
                         .min_w_0()
                         .pb_2()
                         .font_family(crate::fonts::mono())
                         .text_size(px(12.))
                         .line_height(px(20.))
-                        .text_color(crate::theme::signal(0xf87171))
+                        .text_color(content(0.7))
+                        .child(full_command),
+                )
+            })
+            .when(error_open && (has_error || has_output), |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("tool-output-{start}"))
+                        .min_w_0()
+                        .pb_2()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(12.))
+                        .line_height(px(20.))
+                        .text_color(if failed {
+                            crate::theme::signal(0xf87171)
+                        } else {
+                            content(0.6)
+                        })
                         .child(error_detail),
                 )
             })
@@ -693,6 +741,83 @@ mod tests {
             .unwrap();
         visual.run_until_parked();
         assert!(visual.debug_bounds("tool-step-chip-1-0").is_some());
+    }
+
+    #[gpui::test]
+    fn running_single_command_expands_to_full_command_output_and_background(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| TranscriptView::new())
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                let row = |role: &str, text: String| Row {
+                    role: role.into(),
+                    text,
+                    first: true,
+                    sent_at: None,
+                };
+                let mut done = ToolCall::new("done", "Bash");
+                done.input = r#"{"command":"git status --short"}"#.into();
+                done.state = ToolState::Completed;
+                let mut running = ToolCall::new("bg", "Bash");
+                running.input = serde_json::json!({
+                    "command": "wsl -d Ubuntu -- bash -lc 'cd /mnt/c/project && export CARGO_TARGET_DIR=$HOME/hypr-target && cargo test --locked -p monocode-core 2>&1 | tail -30'",
+                    "background": true,
+                })
+                .to_string();
+                running.output = "compiling monocode-core\n".into();
+                running.state = ToolState::Running;
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "Run it".into()),
+                        row("assistant", "Running it in the background.".into()),
+                        row("tool", serde_json::to_string(&done).unwrap()),
+                        row("tool", serde_json::to_string(&running).unwrap()),
+                    ],
+                    cx,
+                );
+                view.work_folds.insert(1, true);
+                view.phases.insert(2, true);
+                view.rebuild(0, cx);
+                let titles: Vec<_> = view
+                    .rows
+                    .iter()
+                    .filter_map(|row| match &row.body {
+                        Body::Phase { title, .. } => Some(title.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    titles
+                        .iter()
+                        .any(|title| title.contains("1 background process running")),
+                    "{titles:?}"
+                );
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(900.), px(600.)));
+        visual.run_until_parked();
+        let row = visual.debug_bounds("tool-3").expect("running command row");
+        assert!(visual.debug_bounds("tool-background-3").is_some());
+        assert!(visual.debug_bounds("tool-command-3").is_none());
+        visual.simulate_click(
+            point(row.right() - px(8.), row.center().y),
+            Default::default(),
+        );
+        visual.run_until_parked();
+        let command = visual
+            .debug_bounds("tool-command-3")
+            .expect("expanded full command");
+        assert!(command.size.height >= px(40.), "{command:?}");
+        assert!(visual.debug_bounds("tool-output-3").is_some());
     }
 
     #[gpui::test]
