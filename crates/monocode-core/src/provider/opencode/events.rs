@@ -562,25 +562,7 @@ impl State {
                         .as_str()
                         .or_else(|| permission["action"].as_str())
                         .unwrap_or("tool");
-                    let planning = self.protocol.request.settings.plan
-                        || self.protocol.request.settings.access == AccessMode::ReadOnly;
-                    if planning
-                        || self.protocol.request.settings.access == AccessMode::FullAccess
-                        || !interactive
-                    {
-                        let action = action.to_lowercase();
-                        let writing = ["bash", "command", "shell", "edit", "write", "patch"]
-                            .iter()
-                            .any(|kind| action.contains(kind));
-                        let reading = ["read", "grep", "glob", "search", "find"]
-                            .iter()
-                            .any(|kind| action.contains(kind));
-                        let allow = if planning {
-                            !writing && reading
-                        } else {
-                            interactive
-                                && self.protocol.request.settings.access == AccessMode::FullAccess
-                        };
+                    if let Some(allow) = self.permission_decision(action, interactive) {
                         client.permission(&session, id, allow)?;
                     } else if (client.v2 && action == "subagent")
                         || permission["metadata"]["command"]
@@ -861,6 +843,24 @@ impl State {
             }
         }
     }
+    fn permission_decision(&self, action: &str, interactive: bool) -> Option<bool> {
+        let settings = &self.protocol.request.settings;
+        let access = settings.host_access();
+        if settings.plan || access == AccessMode::ReadOnly {
+            let action = action.to_lowercase();
+            let writing = ["bash", "command", "shell", "edit", "write", "patch"]
+                .iter()
+                .any(|kind| action.contains(kind));
+            let reading = ["read", "grep", "glob", "search", "find"]
+                .iter()
+                .any(|kind| action.contains(kind));
+            Some(!writing && reading)
+        } else if !interactive || access == AccessMode::FullAccess {
+            Some(interactive)
+        } else {
+            None
+        }
+    }
     fn allowed_for_session(&self, scope: &Scope) -> bool {
         session_rules()
             .lock()
@@ -1134,5 +1134,29 @@ mod permission_tests {
             r#"{"id":"x"}"#
         );
         assert!(permission_scope("lsp", &json!({"id":"x"})).is_none());
+    }
+
+    #[test]
+    fn live_access_changes_opencode_answers_without_replacing_session_rules() {
+        use AccessMode::*;
+        let mut request = crate::provider::tests::protocol(Kind::OpenCode).request;
+        request.settings.access = FullAccess;
+        let host = request.settings.begin_access();
+        let mut state = State::new(request, "s".into(), false);
+        for (mode, answer) in [
+            (FullAccess, Some(true)),
+            (Supervised, None),
+            (ReadOnly, Some(false)),
+            (FullAccess, Some(true)),
+        ] {
+            host.set(mode);
+            let (tx, rx) = async_channel::bounded(1);
+            let mut out = Vec::new();
+            state.protocol.change_access(mode, tx, &mut out);
+            assert_eq!(rx.try_recv(), Ok(AccessResult::NextTurn));
+            assert!(out.is_empty());
+            assert_eq!(state.permission_decision("shell", true), answer);
+            assert_eq!(state.protocol.request.settings.access, FullAccess);
+        }
     }
 }

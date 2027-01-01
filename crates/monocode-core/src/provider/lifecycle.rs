@@ -18,7 +18,9 @@ impl Protocol {
                 json!({"id":wire,"result":{"action":"cancel","content":null,"_meta":null}}),
             );
         };
-        if !self.request.settings.plan && self.request.settings.access == AccessMode::FullAccess {
+        if !self.request.settings.plan
+            && self.request.settings.host_access() == AccessMode::FullAccess
+        {
             return write_json(
                 stdin,
                 json!({"id":wire,"result":{"action":"accept","content":content,"_meta":null}}),

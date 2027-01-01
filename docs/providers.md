@@ -21,3 +21,27 @@ One provider is enough. HyprCode probes for each CLI at startup and disables the
 Once a provider is installed and signed in, open a project folder in HyprCode, choose that agent, and send a message. For sessions on another machine, install and authenticate the providers on the host as described in [remote access](remote-access.md).
 
 To run HyprCode from a checkout, see the [README](../README.md).
+
+## Changing access during a reply
+
+Choose an access mode in the composer. HyprCode immediately uses it for new
+permission decisions and toolbox calls in a local chat. Open questions still
+need an answer. The choice also carries over to your next message.
+
+The picker shows the last mode the agent confirmed. If it still says **Full
+access**, use **Stop** to end the turn before the agent does more work.
+A change cannot undo an action already underway.
+
+| Agent | When the agent changes |
+| --- | --- |
+| Claude Code | During the reply if Claude accepts the permission mode. A process started in Read-only has a restricted tool list and needs the next message. |
+| Antigravity, Hermes, fx, Devin | During the reply if the session advertises the matching ACP mode and accepts `session/set_mode`. Devin needs the next message for Supervised because it loads edit confirmation settings at launch. |
+| Cursor, Grok | Next message. Cursor uses its own permission policy and Grok uses launch options for access. |
+| Codex | Next message. Approval policy and sandbox are set at turn start. |
+| OpenCode 2 | Immediately, for the chat and its running subagents. A turn that started in Read only keeps it until the next message. |
+| OpenCode 1 | Next message. Session rules are set when creating or resuming the session. |
+| Pi, omp | Next message. Tool selection happens at launch. Extensions still control their own confirmations. |
+
+If the agent refuses or does not confirm within four seconds, the picker keeps
+the old mode and shows the choice for the next message. Plan mode, Cots,
+remote sessions, orchestrated workers and side questions keep their own rules.

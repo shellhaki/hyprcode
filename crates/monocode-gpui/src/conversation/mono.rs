@@ -357,7 +357,7 @@ impl Conversation {
             MenuAction::new("access:read-only", "Read-only")
                 .icon("square-lock")
                 .description("Inspect without changing files.")
-                .checked(self.settings.access == AccessMode::ReadOnly)
+                .checked(self.display_access() == AccessMode::ReadOnly)
                 .into(),
         ];
         items.extend(ACCESS_MODES.iter().map(|(id, label, hint, glyph)| {
@@ -369,14 +369,14 @@ impl Conversation {
                     let action = MenuAction::new(format!("access:{id}"), *label)
                         .icon(glyph)
                         .description(hint)
-                        .checked(self.settings.access.id() == *id);
+                        .checked(self.display_access().id() == *id);
                     MenuItem::from(if *id == "full-access" {
                         action.icon_color(tint(AMBER_400, 0.9))
                     } else {
                         action
                     })
                 }));
-        if self.busy {
+        if self.busy && self.settings.mono.is_some() {
             items.push(MenuItem::Note("Changes apply to the next turn.".into()));
         }
         items
@@ -966,6 +966,7 @@ impl Conversation {
     /// The session composer's box: the field, then a toolbar with the model
     /// picker, its settings, access and send.
     fn mono_composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let access = self.display_access();
         let radius = COMPOSER_RADIUS;
         let has_value = self.input.read(cx).has_message_text() || !self.attachments.is_empty();
         // As the session composer: setting pills only with controls beside
@@ -1017,6 +1018,7 @@ impl Conversation {
                     .pb(px(14.))
                     .child(self.input.clone()),
             )
+            .children(self.access_notice(cx))
             .child(
                 div()
                     .debug_selector(|| "mono-composer-toolbar".into())
@@ -1078,7 +1080,7 @@ impl Conversation {
                             .children(controls)
                             .child(
                                 tool_pill("mono-access", "Access")
-                                    .aria_label(format!("Access, {}", self.settings.access.label()))
+                                    .aria_label(format!("Access, {}", access.label()))
                                     .aria_expanded(self.menu_is(ComposerMenu::Access))
                                     .child(self.access_anchor.probe())
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1086,7 +1088,7 @@ impl Conversation {
                                     }))
                                     .child(
                                         icon(
-                                            match self.settings.access {
+                                            match access {
                                                 AccessMode::FullAccess => "shield-alert",
                                                 AccessMode::AutoAcceptEdits => "pencil-edit",
                                                 AccessMode::Auto => "sparkles",
@@ -1095,14 +1097,14 @@ impl Conversation {
                                             14.,
                                         )
                                         .text_color(
-                                            if self.settings.access == AccessMode::FullAccess {
+                                            if access == AccessMode::FullAccess {
                                                 tint(AMBER_400, 0.9)
                                             } else {
                                                 content(1.)
                                             },
                                         ),
                                     )
-                                    .child(pill_label(self.settings.access.label()))
+                                    .child(pill_label(access.label()))
                                     .child(icon("chevron-down", 12.)),
                             ),
                     )

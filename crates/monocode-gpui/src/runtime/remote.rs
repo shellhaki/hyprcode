@@ -738,13 +738,11 @@ pub(crate) fn run_with_client(
             while let Ok(control) = controls.try_recv() {
                 let mut next = command("approve", Some(&id));
                 next["runId"] = snapshot["runId"].clone();
-                next["requestId"] = json!(
-                    control
-                        .id
-                        .parse::<i64>()
-                        .map_err(|_| "Invalid host request ID")?
-                );
                 match control.decision {
+                    Decision::Access(_, reply) => {
+                        let _ = reply.try_send(monocode_core::agent::AccessResult::NextTurn);
+                        continue;
+                    }
                     Decision::Allow | Decision::Session => next["decision"] = json!("allow"),
                     Decision::Deny
                         if current_question
@@ -768,6 +766,12 @@ pub(crate) fn run_with_client(
                         return Err("Steering is not supported by this remote host".into());
                     }
                 }
+                next["requestId"] = json!(
+                    control
+                        .id
+                        .parse::<i64>()
+                        .map_err(|_| "Invalid host request ID")?
+                );
                 control_commands.push(next);
             }
             for command in control_commands.drain(..) {

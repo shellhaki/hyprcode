@@ -326,16 +326,14 @@ impl Protocol {
             )
         }
     }
-    fn acp_options(&mut self, setup: &Value) -> Result<(), String> {
-        let kind = self.request.kind;
-        let settings = &self.request.settings;
-        let planning = settings.plan || settings.access == AccessMode::ReadOnly;
-        let mode = match kind {
+    fn access_mode(kind: Kind, access: AccessMode, plan: bool) -> &'static str {
+        let planning = plan || access == AccessMode::ReadOnly;
+        match kind {
             Kind::Antigravity => {
                 if planning {
                     "default"
                 } else {
-                    match settings.access {
+                    match access {
                         AccessMode::FullAccess => "yolo",
                         AccessMode::AutoAcceptEdits => "auto_edit",
                         _ => "default",
@@ -346,7 +344,7 @@ impl Protocol {
                 if planning {
                     "default"
                 } else {
-                    match settings.access {
+                    match access {
                         AccessMode::Supervised => "default",
                         AccessMode::AutoAcceptEdits => "accept_edits",
                         _ => "dont_ask",
@@ -357,7 +355,7 @@ impl Protocol {
                 if planning {
                     "plan"
                 } else {
-                    match settings.access {
+                    match access {
                         AccessMode::FullAccess => "bypass",
                         AccessMode::Auto => "smart",
                         _ => "accept-edits",
@@ -382,7 +380,33 @@ impl Protocol {
             // it does not require or change the server's session mode.
             Kind::Cursor => "",
             _ => "",
-        };
+        }
+    }
+    pub(super) fn acp_access_request(&self, id: &str, access: AccessMode) -> Option<Value> {
+        if self.acp.stage != Stage::Prompt || self.acp.cancelling || self.acp.session.is_empty() {
+            return None;
+        }
+        let mode = Self::access_mode(self.request.kind, access, false);
+        // Devin also needs a launch-time config file to ask before edits.
+        if self.request.kind == Kind::Devin && access == AccessMode::Supervised {
+            return None;
+        }
+        if mode.is_empty()
+            || !self.acp.setup["modes"]["availableModes"]
+                .as_array()?
+                .iter()
+                .any(|m| m["id"] == mode)
+        {
+            return None;
+        }
+        Some(
+            json!({"jsonrpc":"2.0","id":id,"method":"session/set_mode","params":{"sessionId":self.acp.session,"modeId":mode}}),
+        )
+    }
+    fn acp_options(&mut self, setup: &Value) -> Result<(), String> {
+        let kind = self.request.kind;
+        let settings = &self.request.settings;
+        let mode = Self::access_mode(kind, settings.access, settings.plan);
         let modes = setup["modes"]["availableModes"].as_array();
         if !mode.is_empty()
             && (modes.is_some_and(|modes| modes.iter().any(|m| m["id"] == mode))
@@ -682,20 +706,16 @@ impl Protocol {
                         .unwrap_or_else(|| serde_json::to_string_pretty(tool).unwrap_or_default());
                     let id = v["id"].to_string();
                     let mut permission = request.clone();
-                    if self.request.kind == Kind::Devin
-                        && self.request.settings.access != AccessMode::FullAccess
-                    {
+                    let access = self.request.settings.host_access();
+                    if self.request.kind == Kind::Devin && access != AccessMode::FullAccess {
                         permission["_monocodeOneTime"] = true.into();
                     }
                     self.approvals
                         .insert(id.clone(), (v["id"].clone(), "acp".into(), permission));
                     let read = matches!(kind, Some("read" | "search"));
-                    let planning = self.probe
-                        || self.request.settings.plan
-                        || self.request.settings.access == AccessMode::ReadOnly;
-                    let access = self.request.settings.access;
-                    let auto = self.request.kind == Kind::Fx
-                        || access == AccessMode::FullAccess
+                    let planning =
+                        self.probe || self.request.settings.plan || access == AccessMode::ReadOnly;
+                    let auto = access == AccessMode::FullAccess
                         || (access == AccessMode::Auto
                             && self.request.kind != Kind::Antigravity
                             && self.request.kind != Kind::Devin)
@@ -1378,9 +1398,11 @@ pub(super) fn respond(
     let preference = match &decision {
         Decision::Allow => ["allow_once", "allow_always"],
         Decision::Session => ["allow_always", "allow_once"],
-        Decision::Deny | Decision::KeepOpen | Decision::Answer(_) | Decision::Steer(_) => {
-            ["reject_once", "reject_always"]
-        }
+        Decision::Access(..)
+        | Decision::Deny
+        | Decision::KeepOpen
+        | Decision::Answer(_)
+        | Decision::Steer(_) => ["reject_once", "reject_always"],
     };
     let options: Vec<_> = request["options"]
         .as_array()
@@ -1700,6 +1722,56 @@ mod tests {
             let events = p.frame(json!({"id":"permission","method":"session/request_permission","params":{"toolCall":{"kind":"execute"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}), &mut out).unwrap();
             assert!(events.is_empty());
             assert_eq!(last(&mut out)["result"]["outcome"]["optionId"], "no");
+        }
+    }
+
+    #[test]
+    fn live_access_uses_advertised_modes_without_replacing_the_prompt() {
+        use AccessMode::*;
+        for kind in Kind::ALL
+            .into_iter()
+            .filter(|k| k.is_acp() && *k != Kind::OpenCode)
+        {
+            let mut p = protocol(kind);
+            p.acp.stage = Stage::Prompt;
+            p.acp.session = "s".into();
+            p.acp.setup = json!({"modes":{"availableModes":[{"id":"default"},{"id":"yolo"},{"id":"dont_ask"},{"id":"bypass"},{"id":"code"},{"id":"ask"},{"id":"plan"}]}});
+            p.request.settings.access = FullAccess;
+            let host = p.request.settings.begin_access();
+            let mut out = Vec::new();
+            for (i, mode) in [FullAccess, Supervised, ReadOnly, FullAccess]
+                .into_iter()
+                .enumerate()
+            {
+                host.set(mode);
+                let (tx, rx) = async_channel::bounded(1);
+                p.change_access(mode, tx, &mut out);
+                if matches!(kind, Kind::Grok | Kind::Cursor)
+                    || (kind == Kind::Devin && mode == Supervised)
+                {
+                    assert!(out.is_empty());
+                    assert_eq!(rx.try_recv(), Ok(AccessResult::NextTurn));
+                } else {
+                    let wire = last(&mut out);
+                    assert_eq!(wire["method"], "session/set_mode");
+                    assert_eq!(wire["params"]["sessionId"], "s");
+                    p.frame(json!({"id":wire["id"],"result":{}}), &mut out)
+                        .unwrap();
+                    assert_eq!(rx.try_recv(), Ok(AccessResult::Applied));
+                }
+                let events = p.frame(json!({"id":i+10,"method":"session/request_permission","params":{"toolCall":{"kind":"execute"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),&mut out).unwrap();
+                if mode == Supervised {
+                    assert!(matches!(events.as_slice(), [Event::Approval(_)]));
+                    assert!(out.is_empty());
+                } else {
+                    assert_eq!(
+                        last(&mut out)["result"]["outcome"]["optionId"],
+                        if mode == ReadOnly { "no" } else { "yes" }
+                    );
+                }
+                assert!(!p.done);
+            }
+            assert_eq!(p.approvals.len(), 1);
         }
     }
 }

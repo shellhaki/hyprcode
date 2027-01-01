@@ -127,6 +127,8 @@ pub struct Settings {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: AccessMode,
+    #[serde(skip)]
+    pub turn_access: Option<TurnAccess>,
     pub fast: bool,
     pub service_tier: Option<String>,
     pub thinking: Option<bool>,
@@ -230,7 +232,42 @@ pub struct Approval {
     pub can_remember: bool,
 }
 #[derive(Clone, Debug)]
+pub struct TurnAccess(std::sync::Arc<std::sync::Mutex<AccessMode>>);
+
+impl TurnAccess {
+    pub fn new(mode: AccessMode) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(mode)))
+    }
+    pub fn get(&self) -> AccessMode {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn set(&self, mode: AccessMode) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+    }
+}
+
+impl Settings {
+    pub fn begin_access(&mut self) -> TurnAccess {
+        let access = TurnAccess::new(self.access);
+        self.turn_access = Some(access.clone());
+        access
+    }
+    pub fn host_access(&self) -> AccessMode {
+        self.turn_access
+            .as_ref()
+            .map_or(self.access, TurnAccess::get)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessResult {
+    Applied,
+    NextTurn,
+}
+
+#[derive(Clone, Debug)]
 pub enum Decision {
+    Access(AccessMode, async_channel::Sender<AccessResult>),
     Steer(crate::follow_up::Message),
     Allow,
     Session,
@@ -262,4 +299,24 @@ pub struct Question {
 pub struct Control {
     pub id: String,
     pub decision: Decision,
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn live_access_is_shared_only_within_one_turn() {
+        let mut settings = Settings {
+            access: AccessMode::FullAccess,
+            ..Default::default()
+        };
+        let access = settings.begin_access();
+        let request = settings.clone();
+        access.set(AccessMode::Supervised);
+        assert_eq!(request.host_access(), AccessMode::Supervised);
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert_eq!(saved.host_access(), AccessMode::FullAccess);
+    }
 }

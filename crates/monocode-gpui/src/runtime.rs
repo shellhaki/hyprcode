@@ -587,7 +587,10 @@ fn run_turn_using(
         let visual_bridge = if !settings.text_only && !raw_native_command {
             Some(monocode_core::visual_bridge::Server::start_turn(
                 summary.id,
-                settings.access,
+                settings
+                    .turn_access
+                    .clone()
+                    .unwrap_or_else(|| monocode_core::agent::TurnAccess::new(settings.access)),
                 settings.plan,
                 cancel.clone(),
             )?)

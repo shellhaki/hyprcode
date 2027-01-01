@@ -4,6 +4,7 @@
 use super::*;
 use std::collections::VecDeque;
 use std::sync::{atomic::AtomicUsize, OnceLock};
+mod access;
 mod client;
 mod events;
 use client::Client;
@@ -448,6 +449,7 @@ pub(super) fn run(
     client.events(send.clone(), stop.stopped.clone(), stop.socket.clone());
     let started = Instant::now();
     let mut connected = false;
+    let access_lock = Arc::default();
     let mut steering = false;
     let mut aborted = false;
     let mut queue = VecDeque::new();
@@ -467,6 +469,9 @@ pub(super) fn run(
                 while let Ok(control) = controls.try_recv() {
                     if let Decision::Steer(message) = control.decision {
                         queue.push_back(message);
+                    } else if let Decision::Access(mode, reply) = control.decision {
+                        let settings = &request.settings;
+                        access::change(&client, &session, settings, &access_lock, mode, reply);
                     } else {
                         let events = state.respond(&client, control)?;
                         if !events.is_empty() {

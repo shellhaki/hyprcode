@@ -253,7 +253,7 @@ impl Client {
         })
     }
     pub fn session(&self, request: &Request) -> Result<(String, bool), String> {
-        let permissions = self.permissions(request);
+        let permissions = self.permissions(request.settings.access);
         if let Some(id) = &request.provider_id {
             match self.request("GET", &self.path(&format!("/session/{}", encode(id))), None) {
                 Ok(session) => {
@@ -424,19 +424,16 @@ impl Client {
         }
         Ok(())
     }
-    fn permissions(&self, request: &Request) -> Value {
-        let mut rules = if request.settings.access == AccessMode::FullAccess {
+    pub fn permissions(&self, access: AccessMode) -> Value {
+        let mut rules = if access == AccessMode::FullAccess {
             vec![("*", "allow")]
         } else {
             vec![("*", "ask"), ("question", "allow")]
         };
-        if matches!(
-            request.settings.access,
-            AccessMode::AutoAcceptEdits | AccessMode::Auto
-        ) {
+        if matches!(access, AccessMode::AutoAcceptEdits | AccessMode::Auto) {
             rules.push(("edit", "allow"));
         }
-        if request.settings.access == AccessMode::Auto {
+        if access == AccessMode::Auto {
             rules.push(("read", "allow"));
         }
         let rows: Vec<_> = rules

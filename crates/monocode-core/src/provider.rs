@@ -1,6 +1,6 @@
 //! Native provider transports, ported from Monocode's TS adapters.
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
-use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
+use crate::agent::{AccessMode, AccessResult, Approval, Control, Decision, Settings, TurnMetrics};
 use crate::tool::{ToolCall, ToolState};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
@@ -15,6 +15,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod access;
 mod acp;
 mod commands;
 pub use commands::{
@@ -275,6 +276,8 @@ struct Protocol {
     claude_usage_limit: Option<crate::usage::Limit>,
     claude_resume_at: Option<Instant>,
     follow_up_ready: bool,
+    access_replies: HashMap<String, (AccessMode, async_channel::Sender<AccessResult>)>,
+    access_sent: bool,
     steering: HashMap<String, (crate::follow_up::Message, Instant)>,
     request: Request,
     emitted: HashMap<String, String>,
@@ -316,6 +319,8 @@ impl Protocol {
             claude_usage_limit: None,
             claude_resume_at: None,
             follow_up_ready: false,
+            access_replies: HashMap::new(),
+            access_sent: false,
             steering: HashMap::new(),
             emitted: HashMap::new(),
             claude_message: 0,
@@ -360,6 +365,9 @@ impl Protocol {
         events.push(Event::Text(text));
     }
     fn frame(&mut self, v: Value, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
+        if self.access_response(&v) {
+            return Ok(Vec::new());
+        }
         if self.request.kind == Kind::Codex {
             // Codex requests its clock before thread/start may have replied.
             if v["method"] == "currentTime/read" && v.get("id").is_some() {
@@ -1068,7 +1076,8 @@ impl Protocol {
         }
         self.approvals
             .insert(id.clone(), (wire, kind.into(), request));
-        if self.request.settings.plan || self.request.settings.access == AccessMode::ReadOnly {
+        let access = self.request.settings.host_access();
+        if self.request.settings.plan || access == AccessMode::ReadOnly {
             return self.respond(
                 Control {
                     id,
@@ -1079,16 +1088,13 @@ impl Protocol {
         }
         let file_change = kind.contains("fileChange") || kind == "applyPatchApproval";
         let permissions = kind.contains("permissions");
-        if self.request.settings.access == AccessMode::FullAccess
+        if access == AccessMode::FullAccess
             || (self.request.kind == Kind::Codex
-                && self.request.settings.access == AccessMode::AutoAcceptEdits
+                && access == AccessMode::AutoAcceptEdits
                 && file_change)
             || (self.request.kind == Kind::Codex
                 && permissions
-                && matches!(
-                    self.request.settings.access,
-                    AccessMode::Auto | AccessMode::AutoAcceptEdits
-                ))
+                && matches!(access, AccessMode::Auto | AccessMode::AutoAcceptEdits))
         {
             return self.respond(
                 Control {
@@ -1107,6 +1113,10 @@ impl Protocol {
         Ok(())
     }
     fn respond(&mut self, control: Control, stdin: &mut impl Write) -> Result<(), String> {
+        if let Decision::Access(mode, reply) = control.decision {
+            self.change_access(mode, reply, stdin);
+            return Ok(());
+        }
         if matches!(control.decision, Decision::KeepOpen) {
             if let Some((_, _, _, question)) = self.questions.get_mut(&control.id) {
                 question.auto_resolve_at = None;
@@ -1180,7 +1190,7 @@ impl Protocol {
             )
         } else {
             let result = if kind.contains("permissions") {
-                json!({"permissions": if allow { request["permissions"].clone() } else { json!({}) }, "scope":if self.request.settings.access == AccessMode::FullAccess { "session" } else { "turn" }})
+                json!({"permissions": if allow { request["permissions"].clone() } else { json!({}) }, "scope":if self.request.settings.host_access() == AccessMode::FullAccess { "session" } else { "turn" }})
             } else if kind == "execCommandApproval" || kind == "applyPatchApproval" {
                 json!({"decision":if !allow { "denied" } else if session { "approved_for_session" } else { "approved" }})
             } else {
@@ -1519,7 +1529,9 @@ fn run_operation(
             if !allowed.is_empty() {
                 command.args(["--allowedTools", &allowed.join(",")]);
             }
-            if mode == "bypassPermissions" {
+            if mode == "bypassPermissions"
+                || (settings.turn_access.is_some() && mode != "plan" && !settings.text_only)
+            {
                 command.arg("--allow-dangerously-skip-permissions");
             }
             let mut config = json!({});
@@ -1667,6 +1679,7 @@ fn run_operation(
         let mut last_emit = Instant::now();
         let started = Instant::now();
         let mut ready_emitted = false;
+        let mut starting_access = None;
         let mut interrupted = false;
         loop {
             if cancel.load(Ordering::Relaxed) && !interrupted {
@@ -1687,6 +1700,12 @@ fn run_operation(
                                 Ok(events) => pending.extend(events),
                                 Err(error) => pending.push(Event::FollowUpFailed { id, error }),
                             }
+                        } else if !ready_emitted
+                            && matches!(control.decision, Decision::Access(..))
+                            && (protocol.request.kind == Kind::Claude
+                                || protocol.request.kind.is_acp())
+                        {
+                            starting_access = Some(control);
                         } else {
                             protocol.respond(control, &mut stdin)?;
                         }
@@ -1696,6 +1715,9 @@ fn run_operation(
                 pending.extend(protocol.lifecycle_tick(started, &mut stdin)?);
                 if protocol.ready() && !ready_emitted {
                     ready_emitted = true;
+                    if let Some(control) = starting_access.take() {
+                        protocol.respond(control, &mut stdin)?;
+                    }
                     pending.push(Event::Ready);
                 }
             }
@@ -1880,6 +1902,8 @@ fn run_operation(
     if !pending.is_empty() {
         let _ = emit(std::mem::take(&mut pending));
     }
+    // A changed process no longer matches its launch settings, even if the reply was lost.
+    let eligible = eligible && !protocol.access_sent;
     if eligible
         && cancel.load(Ordering::Relaxed)
         && !protocol.done
@@ -1899,7 +1923,7 @@ fn run_operation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn protocol(kind: Kind) -> Protocol {
+    pub(super) fn protocol(kind: Kind) -> Protocol {
         Protocol::new(Request {
             kind,
             binary: "unused".into(),
@@ -2308,6 +2332,61 @@ mod process_tests {
                 kind.label()
             );
         }
+    }
+    #[test]
+    fn live_access_reaches_a_running_claude_process_without_another_prompt() {
+        let (_tmp, mut request) = fixture(
+            r#"#!/usr/bin/env python3
+import json, signal, sys
+signal.alarm(8)
+def send(frame):
+    print(json.dumps(frame), flush=True)
+def read():
+    return json.loads(sys.stdin.readline())
+assert read()["request"]["subtype"] == "initialize"
+send({"type":"control_response","response":{"request_id":"native-init","subtype":"success"}})
+assert read()["type"] == "user"
+change = read()
+assert change["request"] == {"subtype":"set_permission_mode","mode":"default"}
+send({"type":"control_response","response":{"request_id":change["request_id"],"subtype":"success"}})
+send({"type":"control_request","request_id":"write","request":{"subtype":"can_use_tool","tool_name":"Write","input":{}}})
+assert read()["response"]["response"]["behavior"] == "deny"
+send({"type":"result","subtype":"success","is_error":False})
+"#,
+        );
+        request.kind = Kind::Claude;
+        request.settings.access = AccessMode::FullAccess;
+        let access = request.settings.begin_access();
+        let (tx, controls) = mpsc::channel();
+        let (reply, result) = async_channel::bounded(1);
+        let mut asked = false;
+        run_with_controls(request, Arc::default(), Some(controls), |events| {
+            for event in events {
+                match event {
+                    Event::Ready => {
+                        access.set(AccessMode::Supervised);
+                        tx.send(Control {
+                            id: String::new(),
+                            decision: Decision::Access(AccessMode::Supervised, reply.clone()),
+                        })
+                        .unwrap();
+                    }
+                    Event::Approval(card) => {
+                        assert_eq!(result.try_recv(), Ok(AccessResult::Applied));
+                        asked = true;
+                        tx.send(Control {
+                            id: card.id,
+                            decision: Decision::Deny,
+                        })
+                        .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(asked);
     }
     #[test]
     fn perf_replay_streams_a_whole_claude_turn() {

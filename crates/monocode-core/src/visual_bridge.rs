@@ -1,6 +1,8 @@
 //! Carries tool calls from an agent to the app, and serves the chart tools. No
 //! user MCP settings are changed. An agent can call only during a live turn.
-use crate::agent::{AccessMode, Approval, Decision};
+#[cfg(test)]
+use crate::agent::AccessMode;
+use crate::agent::{Approval, Decision, TurnAccess};
 use crate::browser;
 use crate::toolbox::{self, Tool, SERVER};
 use crate::visual::{self, VisualDocument};
@@ -188,7 +190,7 @@ struct ActiveTurn {
     pending: Vec<Pending>,
     resolved: Vec<String>,
     waiters: Arc<()>,
-    access: AccessMode,
+    access: TurnAccess,
     plan: bool,
     generation: u64,
     send: mpsc::SyncSender<Call>,
@@ -322,7 +324,7 @@ impl SessionCapability {
         let result = match decision {
             Decision::Deny => Err("The user denied this tool call".into()),
             Decision::Allow | Decision::Session => permissions
-                .check(card.tool, turn.access, turn.plan)
+                .check(card.tool, turn.access.get(), turn.plan)
                 .map(|_| {
                     if matches!(decision, Decision::Session) {
                         self.remembered.insert(card.grant.clone());
@@ -359,7 +361,6 @@ impl SessionCapability {
         }
         let tool = call.tool;
         active.expire(now);
-        let verdict = permissions.check(tool, active.access, active.plan)?;
         let existing = active.pending.iter().position(|c| c.request == request_id);
         if wait.slot.is_some() && now.duration_since(wait.started) >= Duration::from_secs(45) {
             return Err(RETRY.into());
@@ -375,7 +376,13 @@ impl SessionCapability {
         } else if active.accepted.get(tool.name).copied().unwrap_or(0) >= MAX_CALLS {
             return Err(format!("This turn has reached its limit for {}", tool.name));
         }
-        let (grant, ask) = question(call, verdict == toolbox::Verdict::Ask);
+        // A pending card still needs an explicit answer, even after a mode change.
+        let ask = if existing.is_none_or(|i| active.pending[i].answer.is_some()) {
+            permissions.check(tool, active.access.get(), active.plan)? == toolbox::Verdict::Ask
+        } else {
+            true
+        };
+        let (grant, ask) = question(call, ask);
         let needs_answer = existing.map_or(ask && !self.remembered.contains(&grant), |i| {
             active.pending[i].answer.is_none()
         });
@@ -515,12 +522,17 @@ impl Drop for Server {
 impl Server {
     #[cfg(test)]
     pub fn start(session: i64) -> Result<Self, String> {
-        Self::start_turn(session, AccessMode::ReadOnly, false, Arc::default())
+        Self::start_turn(
+            session,
+            TurnAccess::new(AccessMode::ReadOnly),
+            false,
+            Arc::default(),
+        )
     }
 
     pub fn start_turn(
         session: i64,
-        access: AccessMode,
+        access: TurnAccess,
         plan: bool,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, String> {
@@ -859,7 +871,7 @@ fn catalog(turn: &ActiveTurn, permissions: &toolbox::Permissions) -> Value {
         .zip(toolbox::TOOLS)
         .filter_map(|(definition, tool)| {
             permissions
-                .check(tool, turn.access, turn.plan)
+                .check(tool, turn.access.get(), turn.plan)
                 .ok()
                 .map(|_| definition)
         })
@@ -1346,7 +1358,7 @@ mod tests {
                 pending: Vec::new(),
                 resolved: Vec::new(),
                 waiters: Arc::new(()),
-                access: AccessMode::FullAccess,
+                access: TurnAccess::new(AccessMode::FullAccess),
                 plan: false,
                 generation: 1,
                 send,
@@ -1611,7 +1623,8 @@ mod tests {
     #[test]
     fn the_browser_asks_once_for_each_site() {
         let (mut session, calls) = chat();
-        session.active.as_mut().unwrap().access = AccessMode::Supervised;
+        let access = session.active.as_ref().unwrap().access.clone();
+        access.set(AccessMode::Supervised);
         let now = Instant::now();
         let permissions = toolbox::Permissions::default();
         let send = |session: &mut SessionCapability, id: &str, input: Value| {
@@ -1635,6 +1648,13 @@ mod tests {
             "Open localhost in the browser beside this chat?"
         );
         assert_eq!(card.detail, "http://localhost:3000");
+        access.set(AccessMode::ReadOnly);
+        assert_eq!(send(&mut session, "a", open("3000")), Ok(false));
+        assert!(send(&mut session, "blocked", open("4000"))
+            .unwrap_err()
+            .contains("read-only"));
+        access.set(AccessMode::FullAccess);
+        assert_eq!(send(&mut session, "a", open("3000")), Ok(false));
         let ask = toolbox::Permissions::default();
         assert!(session.answer(&ask, &card.id, Decision::Session, now));
         assert_eq!(send(&mut session, "a", open("3000")), Ok(true));
@@ -1647,7 +1667,7 @@ mod tests {
         permissions.replace(HashMap::from([(browser::TOOL.into(), "always".into())]));
         assert_eq!(send(&mut session, "d", open("example.com")), Ok(false));
         assert_eq!(send(&mut session, "e", open("4000")), Ok(true));
-        session.active.as_mut().unwrap().access = AccessMode::ReadOnly;
+        access.set(AccessMode::ReadOnly);
         assert!(send(&mut session, "f", json!({"action":"read"}))
             .unwrap_err()
             .contains("read-only"));

@@ -1,3 +1,4 @@
+mod access;
 mod accounts;
 mod approvals;
 mod attachment_drop;
@@ -210,6 +211,7 @@ pub(crate) struct Conversation {
         std::collections::VecDeque<(Entity<crate::questions::QuestionCard>, Vec<Subscription>)>,
     question_overlay: crate::questions::Overlay,
     controls: Option<std::sync::mpsc::Sender<Control>>,
+    running_access: Option<access::Running>,
     branch: Option<String>,
     git: Option<monocode_core::git::Snapshot>,
     git_picker: Option<Entity<GitPicker>>,
@@ -766,6 +768,7 @@ impl Conversation {
             questions: Default::default(),
             question_overlay: Default::default(),
             controls: None,
+            running_access: None,
             branch: git.as_ref().and_then(|s| s.current.clone()),
             git,
             git_picker: None,
@@ -1349,6 +1352,7 @@ impl Conversation {
             self.save_settings(cx);
         }
         let (controls, control_rx) = std::sync::mpsc::channel();
+        self.running_access = Some(access::Running::new(&mut settings, self.is_remote()));
         self.controls = Some(controls);
         self.approvals.clear();
         self.questions.clear();
@@ -1667,6 +1671,7 @@ impl Conversation {
                             this.approvals.clear();
                             this.questions.clear();
                             this.controls = None;
+                            this.running_access = None;
                             this.transcript.update(cx, |v, cx| v.streaming(false, cx));
                             let model_id = turn_model_id.clone();
                             // The runtime saved the receipt's stop; settings save the
@@ -2226,6 +2231,7 @@ impl Conversation {
         if let Some(mode) = id.strip_prefix("access:") {
             self.settings.access = AccessMode::from_id(mode);
             remember_access(self.settings.access, cx);
+            self.change_access(cx);
         } else if let Some(effort) = id.strip_prefix("effort:") {
             self.set_effort_choice(effort, cx);
         } else if let Some(tier) = id.strip_prefix("tier:") {
@@ -2997,6 +3003,7 @@ impl Conversation {
         self.approvals.clear();
         self.questions.clear();
         self.controls = None;
+        self.running_access = None;
         self.status = "Ready".into();
         self.transcript
             .update(cx, |view, cx| view.stop_streaming(cx));
@@ -3040,6 +3047,7 @@ impl Conversation {
             && cx
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| p.hstack_enabled);
+        let access = self.display_access();
         let radius = COMPOSER_RADIUS;
         let command = if self.follow_ups.draft_selected {
             Some(input::Command::Draft)
@@ -3195,6 +3203,7 @@ impl Conversation {
                             .pb(px(14.))
                             .child(self.completion.clone()),
                     )
+                    .children(self.access_notice(cx))
                     .child(
                         div()
                             .debug_selector(|| "composer-toolbar".into())
@@ -3300,7 +3309,7 @@ impl Conversation {
                                             .when(self.starter_agents.is_some(), |d| d.tab_index(0))
                                             .aria_label(format!(
                                                 "Access, {}",
-                                                self.settings.access.label()
+                                                access.label()
                                             ))
                                             .aria_expanded(self.menu_is(ComposerMenu::Access))
                                             .child(self.access_anchor.probe())
@@ -3309,7 +3318,7 @@ impl Conversation {
                                             }))
                                             .child(
                                                 icon(
-                                                    match self.settings.access {
+                                                    match access {
                                                         AccessMode::FullAccess => "shield-alert",
                                                         AccessMode::AutoAcceptEdits => {
                                                             "pencil-edit"
@@ -3320,7 +3329,7 @@ impl Conversation {
                                                     14.,
                                                 )
                                                 .text_color(
-                                                    if self.settings.access
+                                                    if access
                                                         == AccessMode::FullAccess
                                                     {
                                                         tint(AMBER_400, 0.9)
@@ -3329,7 +3338,7 @@ impl Conversation {
                                                     },
                                                 ),
                                             )
-                                            .child(pill_label(self.settings.access.label()))
+                                            .child(pill_label(access.label()))
                                             .child(icon("chevron-down", 12.)),
                                     ),
                             )
@@ -4706,6 +4715,63 @@ mod menu_tests {
             .unwrap();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("provider-status").is_some());
+    }
+
+    #[gpui::test]
+    fn live_access_picker_waits_for_confirmation_and_keeps_the_next_choice(
+        cx: &mut TestAppContext,
+    ) {
+        use monocode_core::agent::AccessResult;
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let window = conversation(cx);
+        for result in [
+            Some(AccessResult::Applied),
+            Some(AccessResult::NextTurn),
+            None,
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            window
+                .update(cx, |c, _, cx| {
+                    c.settings.access = AccessMode::FullAccess;
+                    c.controls = Some(tx);
+                    c.running_access = Some(access::Running::new(&mut c.settings.clone(), false));
+                    c.menu_choice("access:supervised", cx);
+                    assert_eq!(c.display_access().label(), "Full access");
+                    assert_eq!(
+                        c.running_access
+                            .as_ref()
+                            .unwrap()
+                            .notice(c.settings.access)
+                            .as_deref(),
+                        Some("Requesting Supervised…")
+                    );
+                })
+                .unwrap();
+            let Decision::Access(AccessMode::Supervised, reply) = rx.try_recv().unwrap().decision
+            else {
+                panic!("missing access request")
+            };
+            if let Some(result) = result {
+                reply.try_send(result).unwrap();
+            }
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            cx.run_until_parked();
+            window.update(cx, |c, _, _| {
+                let notice = c.running_access.as_ref().unwrap().notice(c.settings.access);
+                if result == Some(AccessResult::Applied) {
+                    assert_eq!(c.display_access(), AccessMode::Supervised);
+                    assert!(notice.is_none());
+                } else {
+                    assert_eq!(c.display_access(), AccessMode::FullAccess);
+                    assert_eq!(notice.as_deref(), Some("This agent still has Full access until you stop it or it finishes. Supervised from the next message"));
+                }
+                c.running_access = None;
+                assert_eq!(c.display_access(), AccessMode::Supervised);
+                assert_eq!(c.settings.clone().begin_access().get(), AccessMode::Supervised);
+            }).unwrap();
+        }
     }
 
     #[gpui::test]
