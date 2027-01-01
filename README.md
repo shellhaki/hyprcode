@@ -24,7 +24,7 @@
 curl -fsSL https://raw.githubusercontent.com/shellhaki/hyprcode/main/install.sh | sh
 ```
 
-It checks the download, uses no `sudo`, and puts HyprCode in Applications (on Linux, in `~/.local/bin`). Run it again to update. Your chats and settings stay.
+It checks the download, uses no `sudo`, and puts HyprCode in Applications (on Linux, in `~/.local/bin`). The app then updates itself: it tells you about a new version and installs it when you say so. Versions before 0.1.4 need this command once more. Your chats and settings stay.
 
 **Windows (x64):** download `HyprCode-Windows-x64.tar.gz` from the [latest release](https://github.com/shellhaki/hyprcode/releases/latest) and unpack it and open `HyprCode.exe`. Windows shows a blue warning the first time, because the app is not signed yet. Choose **More info**, then **Run anyway**.
 
@@ -56,7 +56,7 @@ Not every agent can do all of this. How much works depends on the agent.
 
 - More tools that every agent can use: pull request help and control of Mac apps.
 - A skills marketplace.
-- Remote machines, and updates inside the app.
+- Remote machines.
 
 The full list is in the [roadmap](docs/ROADMAP.md).
 

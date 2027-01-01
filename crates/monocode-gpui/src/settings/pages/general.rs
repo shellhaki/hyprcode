@@ -291,9 +291,9 @@ impl SettingsView {
                 primary_button("check-updates", label.clone(), false)
                     .child(icon("arrow-down-circle", 14.).text_color(ink))
                     .child(label)
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         if let Some(updater) = &updater {
-                            updater::install(updater, cx)
+                            updater::install(updater, window, cx)
                         }
                     })
                     .into_any_element()

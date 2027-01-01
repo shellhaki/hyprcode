@@ -124,3 +124,23 @@ fn unsigned_tauri_production_feed_is_never_accepted_as_native() {
     )
     .is_err());
 }
+
+#[test]
+fn only_a_missing_marker_selects_binary_and_cleans_up_the_old_program() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let executable = temp.path().join("HyprCode.exe");
+    let backup = temp.path().join("HyprCode.exe.old");
+    fs::write(&backup, b"old").unwrap();
+    let installation = Installation::from_executable(executable.clone()).unwrap();
+    assert_eq!(installation.kind, PackageKind::Binary);
+    assert_eq!(installation.kind.suffix(), "binary");
+    assert_eq!(installation.path, executable);
+    assert!(!backup.exists());
+
+    let marker = temp.path().join("native-install.json");
+    for invalid in ["", r#"{"app_id":"com.hyprcode.app","kind":"binary"}"#] {
+        fs::write(&marker, invalid).unwrap();
+        assert!(Installation::from_executable(executable.clone()).is_err());
+    }
+}

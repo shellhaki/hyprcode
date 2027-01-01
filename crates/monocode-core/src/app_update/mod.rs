@@ -32,6 +32,7 @@ pub enum PackageKind {
     Deb,
     Rpm,
     Nsis,
+    Binary,
 }
 
 impl PackageKind {
@@ -42,6 +43,7 @@ impl PackageKind {
             Self::Deb => "deb",
             Self::Rpm => "rpm",
             Self::Nsis => "nsis",
+            Self::Binary => "binary",
         }
     }
 }
@@ -83,33 +85,45 @@ impl Installation {
                     });
                 }
             }
-            let marker = executable
-                .parent()
-                .ok_or("Cannot locate the installation")?
-                .join("native-install.json");
-            #[derive(Deserialize)]
-            struct Marker {
-                app_id: String,
-                kind: PackageKind,
-            }
-            let marker: Marker = serde_json::from_slice(
-                &std::fs::read(marker)
-                    .map_err(|_| "Updates require an installed HyprCode package")?,
-            )
-            .map_err(|e| e.to_string())?;
-            let supported = if cfg!(windows) {
-                marker.kind == PackageKind::Nsis
-            } else {
-                matches!(marker.kind, PackageKind::Deb | PackageKind::Rpm)
-            };
-            if marker.app_id != APP_ID || !supported {
-                return Err("Unsupported native installation".into());
-            }
-            Ok(Self {
-                kind: marker.kind,
-                path: executable,
-            })
+            #[cfg(target_os = "linux")]
+            let executable = executable.canonicalize().map_err(|e| e.to_string())?;
+            Self::from_executable(executable)
         }
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn from_executable(executable: PathBuf) -> Result<Self, String> {
+        let marker = executable
+            .parent()
+            .ok_or("Cannot locate the installation")?
+            .join("native-install.json");
+        #[derive(Deserialize)]
+        struct Marker {
+            app_id: String,
+            kind: PackageKind,
+        }
+        if matches!(marker.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            let _ = std::fs::remove_file(executable.with_added_extension("old"));
+            return Ok(Self {
+                kind: PackageKind::Binary,
+                path: executable,
+            });
+        }
+        let marker: Marker =
+            serde_json::from_slice(&std::fs::read(marker).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let supported = if cfg!(windows) {
+            marker.kind == PackageKind::Nsis
+        } else {
+            matches!(marker.kind, PackageKind::Deb | PackageKind::Rpm)
+        };
+        if marker.app_id != APP_ID || !supported {
+            return Err("Unsupported native installation".into());
+        }
+        Ok(Self {
+            kind: marker.kind,
+            path: executable,
+        })
     }
 
     pub fn target(&self) -> Result<String, String> {
@@ -183,7 +197,7 @@ pub enum Installed {
 }
 
 /// Launch after the old process has completed its normal persistence/shutdown
-/// hooks. Values are positional arguments, never interpolated into shell code.
+/// hooks. Values are never interpolated into shell code.
 pub fn schedule_relaunch(executable: &Path) -> Result<(), String> {
     if !executable.is_file() {
         return Err("The updated executable could not be found".into());
@@ -221,7 +235,21 @@ pub fn schedule_relaunch(executable: &Path) -> Result<(), String> {
         command.spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command"])
+            .arg("Wait-Process -Id $env:HYPRCODE_UPDATE_PID -ErrorAction SilentlyContinue; Start-Process -FilePath $env:HYPRCODE_UPDATE_EXE")
+            .env("HYPRCODE_UPDATE_PID", std::process::id().to_string())
+            .env("HYPRCODE_UPDATE_EXE", executable)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = executable;
         Err("The native installer is responsible for relaunching this app".into())

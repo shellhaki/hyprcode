@@ -126,7 +126,7 @@ Skill for all of these: `hypr-rebrand`. Finish 2.1 to 2.3 before anyone runs a r
   It must stop with a clear message on an unsupported system, and never leave a half-installed app or replace a working one with a broken download. On a machine with no screen it installs without opening the app.
   This needs a Linux desktop build, so the Linux half of 4.8 moves here.
   Done when: a first install, a repeat install and a failed download are each tested on Mac and Linux, and `shellcheck` passes.
-- [ ] **3.9 Updates inside the app.** Needs 2.3 and 3.8. The app shows a notice when a new version is out; one click installs it and restarts. The install command stays as the second way.
+- [x] **3.9 Updates inside the app.** Needs 2.3 and 3.8. The app shows a notice when a new version is out; one click installs it and restarts. The install command stays as the second way.
   Start from `crates/monocode-core/src/app_update/`. It needs our own feed and signing key. The owner keeps the key; losing it means installed apps can no longer update.
   Done when: an old build updates itself to a new one with chats intact, does not restart while an agent is working unless you agree, and refuses a wrongly signed update.
 

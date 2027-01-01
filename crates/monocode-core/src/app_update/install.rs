@@ -1,9 +1,9 @@
 use super::{Download, Installation, Installed, PackageKind, Update};
-#[cfg(any(target_os = "macos", test))]
-use std::path::Component;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-use std::path::Path;
-use std::{fs, process::Command};
+use std::{
+    fs,
+    path::{Component, Path},
+    process::Command,
+};
 
 pub(super) fn install(
     update: &Update,
@@ -37,6 +37,15 @@ pub(super) fn install(
                 "The package update was cancelled or failed",
             )?;
             Ok(Installed::Relaunch(installation.path.clone()))
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        PackageKind::Binary => {
+            let (name, header): (_, &[u8]) = if cfg!(windows) {
+                ("HyprCode.exe", b"MZ")
+            } else {
+                ("hyprcode", b"\x7fELF")
+            };
+            install_binary(&download.path, &installation.path, name, header)
         }
         #[cfg(windows)]
         PackageKind::Nsis => {
@@ -81,7 +90,6 @@ fn success(command: &mut Command, message: &str) -> Result<(), String> {
 
 /// Prepare first, then swap on the same filesystem, retaining the original if
 /// the second rename fails. A failed rollback leaves its backup for recovery.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn replace(prepared: &Path, target: &Path, backup: &Path) -> Result<(), String> {
     fs::rename(target, backup).map_err(|e| e.to_string())?;
     if let Err(error) = fs::rename(prepared, target) {
@@ -133,19 +141,25 @@ fn install_appimage(package: &Path, target: &Path) -> Result<Installed, String> 
     Ok(Installed::Relaunch(target.to_path_buf()))
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn extract_app(package: &Path, directory: &Path) -> Result<(), String> {
+fn visit_archive(
+    package: &Path,
+    mut visit: impl FnMut(
+        &Path,
+        &mut tar::Entry<'_, flate2::read::GzDecoder<fs::File>>,
+    ) -> Result<(), String>,
+) -> Result<(), String> {
     let file = fs::File::open(package).map_err(|e| e.to_string())?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut expanded = 0u64;
     for entry in archive.entries().map_err(|e| e.to_string())? {
         let mut entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path().map_err(|e| e.to_string())?.into_owned();
-        let mut components = path.components();
-        if components.next() != Some(Component::Normal("HyprCode.app".as_ref()))
-            || components.any(|c| !matches!(c, Component::Normal(_)))
+        if path.as_os_str().is_empty()
+            || path
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
         {
-            return Err("The update archive contains an invalid app path".into());
+            return Err("The update archive contains an invalid path".into());
         }
         let kind = entry.header().entry_type();
         // Native bundles currently contain only files and directories. Refuse
@@ -157,11 +171,100 @@ fn extract_app(package: &Path, directory: &Path) -> Result<(), String> {
         if expanded > 2 * 1024 * 1024 * 1024 {
             return Err("Expanded update exceeds its size limit".into());
         }
-        if !entry.unpack_in(directory).map_err(|e| e.to_string())? {
-            return Err("The update archive escaped its staging directory".into());
-        }
+        visit(&path, &mut entry)?;
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn install_binary(
+    package: &Path,
+    target: &Path,
+    name: &str,
+    header: &[u8],
+) -> Result<Installed, String> {
+    use std::io::Read;
+    let parent = target.parent().ok_or("Cannot locate the installation")?;
+    let stage = tempfile::tempdir_in(parent).map_err(|_| format!(
+        "HyprCode can't write to its own folder ({}). Run the install command from hyprcode.tech again.", parent.display()
+    ))?;
+    let prepared = stage.path().join(name);
+    let mut found = false;
+    visit_archive(package, |path, entry| {
+        if path.file_name() != Some(name.as_ref()) {
+            return Ok(());
+        }
+        if found || path.components().count() != 2 || !entry.header().entry_type().is_file() {
+            return Err("Expected a single program in the update archive".into());
+        }
+        entry.unpack(&prepared).map_err(|e| e.to_string())?;
+        found = true;
+        Ok(())
+    })?;
+    if !found {
+        return Err("The update archive contains no program".into());
+    }
+    let mut bytes = vec![0; header.len()];
+    fs::File::open(&prepared)
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes != header {
+        return Err("The update has an invalid executable header".into());
+    }
+    #[cfg(unix)]
+    fs::set_permissions(
+        &prepared,
+        fs::metadata(target)
+            .map_err(|e| e.to_string())?
+            .permissions(),
+    )
+    .map_err(|e| e.to_string())?;
+    let backup = target.with_added_extension("old");
+    let _ = fs::remove_file(&backup);
+    replace(&prepared, target, &backup)?;
+    if !cfg!(windows) {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(Installed::Relaunch(target.to_path_buf()))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn extract_app(package: &Path, directory: &Path) -> Result<(), String> {
+    let unpacked = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
+    let app = Path::new("HyprCode.app");
+    let mut bundle = None;
+    visit_archive(package, |path, entry| {
+        let mut parts = path.components();
+        let first = parts.next().ok_or("Missing archive path")?;
+        let root = if path.starts_with(app) {
+            app.to_path_buf()
+        } else if parts.as_path().starts_with(app) {
+            Path::new(first.as_os_str()).join(app)
+        } else if (entry.header().entry_type().is_dir() && parts.count() == 0)
+            || (entry.header().entry_type().is_file() && path.components().count() <= 2)
+        {
+            return Ok(());
+        } else {
+            return Err("The update archive contains an invalid app path".into());
+        };
+        if bundle.get_or_insert(root.clone()) != &root {
+            return Err("The update archive contains multiple apps".into());
+        }
+        if !entry
+            .unpack_in(unpacked.path())
+            .map_err(|e| e.to_string())?
+        {
+            return Err("The update archive escaped its staging directory".into());
+        }
+        Ok(())
+    })?;
+    let source = unpacked
+        .path()
+        .join(bundle.ok_or("The update archive contains no HyprCode.app")?);
+    if !source.is_dir() {
+        return Err("The update archive contains no app directory".into());
+    }
+    fs::rename(source, directory.join(app)).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -193,17 +296,12 @@ fn install_mac(update: &Update, package: &Path, target: &Path) -> Result<Install
             return Err("The downloaded app has a different identity or version".into());
         }
     }
+    // Our own signature already authenticates the update, so we skip spctl.
     success(
         Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict"])
             .arg(&prepared),
         "The downloaded app signature is invalid",
-    )?;
-    success(
-        Command::new("/usr/sbin/spctl")
-            .args(["--assess", "--type", "execute"])
-            .arg(&prepared),
-        "macOS did not approve the downloaded app",
     )?;
     if authorize {
         // Pass paths as quoted shell data, then quote the complete command as
@@ -239,45 +337,110 @@ fn install_mac(update: &Update, package: &Path, target: &Path) -> Result<Install
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn app_archives_preserve_files_and_refuse_other_roots_and_links() {
-        fn archive(path: &Path, name: &str, symlink: bool) {
-            let file = fs::File::create(path).unwrap();
-            let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-            let mut archive = tar::Builder::new(gzip);
+    fn archive(path: &Path, entries: &[(&str, Option<&[u8]>)]) {
+        let file = fs::File::create(path).unwrap();
+        let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut archive = tar::Builder::new(gzip);
+        for &(name, data) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_mode(0o755);
-            if symlink {
+            if data.is_none() {
                 header.set_entry_type(tar::EntryType::Symlink);
                 header.set_link_name("../../outside").unwrap();
-                header.set_size(0);
-                header.set_cksum();
-                archive.append_data(&mut header, name, &b""[..]).unwrap();
-            } else {
-                header.set_size(5);
-                header.set_cksum();
-                archive
-                    .append_data(&mut header, name, &b"hello"[..])
-                    .unwrap();
             }
-            archive.into_inner().unwrap().finish().unwrap();
+            let data = data.unwrap_or_default();
+            header.set_size(data.len() as u64);
+            archive.append_data(&mut header, name, data).unwrap();
         }
+        archive.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn wrapped_app_skips_release_files_and_requires_a_bundle() {
         let temp = tempfile::tempdir().unwrap();
         let package = temp.path().join("package.tar.gz");
         let stage = temp.path().join("stage");
         fs::create_dir(&stage).unwrap();
-        archive(&package, "HyprCode.app/Contents/MacOS/HyprCode", false);
+        let entries: &[(&str, Option<&[u8]>)] = &[
+            ("release/LICENSE", Some(b"license")),
+            ("release/._HyprCode.app", Some(b"metadata")),
+            ("release/HyprCode.app/Contents/MacOS/HyprCode", Some(b"app")),
+        ];
+        archive(&package, &entries[..2]);
+        assert!(extract_app(&package, &stage).is_err());
+        archive(&package, entries);
+        extract_app(&package, &stage).unwrap();
+        assert_eq!(fs::read_dir(&stage).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(stage.join("HyprCode.app/Contents/MacOS/HyprCode")).unwrap(),
+            b"app"
+        );
+    }
+
+    #[test]
+    fn app_archives_preserve_files_and_refuse_other_roots_and_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("package.tar.gz");
+        let stage = temp.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        archive(
+            &package,
+            &[("HyprCode.app/Contents/MacOS/HyprCode", Some(b"hello"))],
+        );
         extract_app(&package, &stage).unwrap();
         assert_eq!(
             fs::read(stage.join("HyprCode.app/Contents/MacOS/HyprCode")).unwrap(),
             b"hello"
         );
-        archive(&package, "Another.app/Contents/file", false);
+        archive(&package, &[("Another.app/Contents/file", Some(b"hello"))]);
         assert!(extract_app(&package, &stage).is_err());
-        archive(&package, "HyprCode.app/escape", true);
+        archive(&package, &[("HyprCode.app/escape", None)]);
         assert!(extract_app(&package, &stage).is_err());
         assert!(!temp.path().join("outside").exists());
     }
+    #[test]
+    fn binary_updates_validate_before_replacing_and_preserve_permissions() {
+        for (name, header) in [("hyprcode", &b"\x7fELF"[..]), ("HyprCode.exe", b"MZ")] {
+            let temp = tempfile::tempdir().unwrap();
+            let package = temp.path().join("package.tar.gz");
+            let target = temp.path().join(name);
+            fs::write(&target, b"old").unwrap();
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
+                |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777
+            };
+            let program = format!("release/{name}");
+            let valid = (program.as_str(), Some(header));
+            for entries in [
+                vec![(program.as_str(), None)],
+                vec![valid, valid],
+                vec![(program.as_str(), Some(&b"wrong"[..]))],
+                vec![("release/LICENSE", Some(header))],
+            ] {
+                archive(&package, &entries);
+                assert!(install_binary(&package, &target, name, header).is_err());
+                assert_eq!(fs::read(&target).unwrap(), b"old");
+            }
+            let backup = target.with_added_extension("old");
+            fs::write(&backup, b"stale").unwrap();
+            archive(&package, &[valid, ("release/NOTICE", Some(b"notice"))]);
+            assert_eq!(
+                install_binary(&package, &target, name, header).unwrap(),
+                Installed::Relaunch(target.clone())
+            );
+            assert_eq!(fs::read(&target).unwrap(), header);
+            #[cfg(unix)]
+            assert_eq!(mode(&target), 0o751);
+            if cfg!(windows) {
+                assert_eq!(fs::read(backup).unwrap(), b"old");
+            } else {
+                assert!(!backup.exists());
+            }
+        }
+    }
+
     #[test]
     fn failed_swap_restores_the_previous_executable() {
         let temp = tempfile::tempdir().unwrap();

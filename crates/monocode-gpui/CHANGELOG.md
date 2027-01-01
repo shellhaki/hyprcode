@@ -3,6 +3,12 @@
 The app shows the section of its own version under "What's new".
 MonoCode's history, up to the fork, is in [its repository](https://github.com/hardbeat920/monocode/blob/main/CHANGELOG.md).
 
+## [0.1.4] - 2027-01-02
+
+- HyprCode updates itself. It tells you about a new version in the sidebar, and installs it when you click. Your chats stay.
+- It asks first when an agent is still working.
+- It only installs updates signed by HyprCode.
+
 ## [0.1.3] - 2027-01-01
 
 - A clearer font, Inter, on every system.

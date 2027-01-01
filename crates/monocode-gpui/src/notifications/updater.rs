@@ -3,7 +3,7 @@ use crate::{
     runtime::{Database, locked},
     theme::*,
 };
-use gpui::{App, Context, Entity, EventEmitter, Global, Role, div, prelude::*, px};
+use gpui::{App, Context, Entity, EventEmitter, Global, Role, Window, div, prelude::*, px};
 use monocode_core::app_update::{self, Config, Installation, Installed, Update};
 use std::{
     sync::{Arc, Mutex},
@@ -190,7 +190,36 @@ impl Updater {
         })
         .detach();
     }
-    fn install(&mut self, cx: &mut Context<Self>) {
+    /// Installing ends with a restart, which stops every running agent.
+    pub(crate) fn ask_and_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let working = crate::runtime::working();
+        if working == 0 {
+            return self.install(false, cx);
+        }
+        let question = if working == 1 {
+            "An agent is still working".to_owned()
+        } else {
+            format!("{working} agents are still working")
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &question,
+            Some("Updating restarts HyprCode and stops the work. Your chats stay."),
+            &["Update now", "Later"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| this.install(true, cx));
+            }
+        })
+        .detach();
+    }
+    /// `interrupt` says that the user agreed to stop running agents.
+    fn install(&mut self, interrupt: bool, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
@@ -220,6 +249,9 @@ impl Updater {
                 {
                     let mut gate = gate.lock().unwrap_or_else(|e| e.into_inner());
                     if gate.quitting { return Err("The app is closing; the update was not installed".into()); }
+                    if !interrupt && crate::runtime::working() > 0 {
+                        return Err("An agent started to work, so the update waits. Update again when it is done".into());
+                    }
                     gate.installing = true;
                 }
                 let _ = tx.send_blocking(Progress::Installing);
@@ -311,8 +343,8 @@ pub(crate) fn status(entity: &Entity<Updater>, cx: &App) -> Option<String> {
         _ => state.message.clone(),
     }
 }
-pub(crate) fn install(entity: &Entity<Updater>, cx: &mut App) {
-    entity.update(cx, |updater, cx| updater.install(cx));
+pub(crate) fn install(entity: &Entity<Updater>, window: &mut Window, cx: &mut App) {
+    entity.update(cx, |updater, cx| updater.ask_and_install(window, cx));
 }
 impl Updater {
     fn pending_version(&self) -> String {
@@ -407,7 +439,7 @@ pub(crate) fn row(entity: Entity<Updater>, cx: &App) -> gpui::AnyElement {
             .aria_label("Install the available HyprCode update")
             .cursor_pointer()
             .hover(|s| s.bg(accent_color().opacity(0.2)))
-            .on_click(move |_, _, cx| action.update(cx, |updater, cx| updater.install(cx)));
+            .on_click(move |_, window, cx| install(&action, window, cx));
     }
     div()
         .id("native-app-update")
@@ -449,7 +481,7 @@ mod tests {
             for phase in [Phase::Downloading, Phase::Installing] {
                 view.phase = phase;
                 view.progress = Some(42);
-                view.install(cx);
+                view.install(false, cx);
                 view.check(true, cx);
                 assert_eq!(view.phase, phase);
                 assert_eq!(view.progress, Some(42));

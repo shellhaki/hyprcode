@@ -96,6 +96,26 @@ pub(crate) fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store
         .map_err(|_| "Native session store unavailable".into())
 }
 
+static WORKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a running turn, in any window, Cot or scheduled task.
+struct Working;
+impl Working {
+    fn begin() -> Self {
+        WORKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+/// How many turns are running right now.
+pub(crate) fn working() -> usize {
+    WORKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn run_turn(
     summary: Session,
     prompt: String,
@@ -131,6 +151,7 @@ fn run_turn_using(
     tx: async_channel::Sender<Update>,
     resolve_binary: impl FnOnce(Kind) -> Option<std::path::PathBuf>,
 ) {
+    let _working = Working::begin();
     let TurnInput {
         summary,
         prompt,
