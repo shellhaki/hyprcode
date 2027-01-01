@@ -1,15 +1,14 @@
 //! The project menu's Theme colors dialog: Appearance's color settings, kept
 //! for one project and shown live while it is open.
 use crate::{
-    monos::color_picker::{ColorPicker, Picked},
     popover::AnchorSlot,
     project_settings::Event,
-    settings::{ACCENTS, GLASS_THEMES, OWN_COLOR, Preferences, custom, parse_hex, theme_tile},
+    settings::{ACCENTS, GLASS_THEMES, Preferences, theme_tile},
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, Subscription,
-    Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, Role, Window, div, prelude::*,
+    px, rgb,
 };
 use monocode_core::project_appearance::{ProjectAppearance, ProjectTheme};
 
@@ -19,8 +18,6 @@ pub(crate) struct ThemeDialog {
     /// The app's settings, where a project without its own theme starts.
     prefs: Preferences,
     focus: FocusHandle,
-    /// The open picker for "Your color".
-    picker: Option<(Entity<ColorPicker>, Subscription)>,
     bounds: AnchorSlot,
 }
 impl EventEmitter<Event> for ThemeDialog {}
@@ -41,7 +38,6 @@ impl ThemeDialog {
             appearance,
             prefs,
             focus: cx.focus_handle(),
-            picker: None,
             bounds: AnchorSlot::default(),
         }
     }
@@ -70,7 +66,6 @@ impl ThemeDialog {
         self.change(cx, |theme| theme.glass = Some(glass));
     }
     fn same_as_app(&mut self, cx: &mut Context<Self>) {
-        self.picker = None;
         self.appearance.theme = None;
         cx.emit(Event::Changed(Box::new(self.appearance.clone())));
         cx.notify();
@@ -92,34 +87,20 @@ impl ThemeDialog {
             .border_t_1()
             .border_color(content(0.07))
     }
-    fn toggle_picker(&mut self, start: u32, cx: &mut Context<Self>) {
-        cx.notify();
-        if self.picker.take().is_some() {
-            return;
-        }
-        self.pick(format!("#{start:06x}"), cx);
-        let picker = cx.new(|cx| ColorPicker::new(start, cx));
-        let picked = cx.subscribe(&picker, |this, _, event: &Picked, cx| {
-            this.pick(format!("#{:06x}", event.0), cx)
-        });
-        self.picker = Some((picker, picked));
-    }
     fn themes(&self, theme: &ProjectTheme, cx: &mut Context<Self>) -> AnyElement {
         let app = self.prefs.glass_theme(None, self.prefs.light_mode(cx));
         let saved = theme.glass.as_deref();
-        let own = saved.and_then(parse_hex);
-        let start = own.unwrap_or(OWN_COLOR);
         div()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_2()
-            .child(Self::heading("Color theme"))
+            .child(Self::heading("Theme"))
             .child(
                 div()
                     .id("project-themes")
                     .role(Role::RadioGroup)
-                    .aria_label("Color theme")
+                    .aria_label("Theme")
                     .flex()
                     .flex_wrap()
                     .gap_1()
@@ -138,29 +119,13 @@ impl ThemeDialog {
                         theme_tile(
                             format!("project-theme-{id}").into(),
                             name,
-                            glass,
+                            self.prefs.glass_theme(Some(id), glass.light),
                             saved == Some(id),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.picker = None;
                             this.pick(id.into(), cx);
                         }))
-                    }))
-                    .child(
-                        theme_tile(
-                            "project-theme-custom".into(),
-                            "Your color",
-                            custom(start),
-                            own.is_some(),
-                        )
-                        .aria_expanded(self.picker.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_picker(start, cx))),
-                    ),
-            )
-            .children(
-                self.picker
-                    .as_ref()
-                    .map(|(picker, _)| div().w(px(248.)).child(picker.clone())),
+                    })),
             )
             .into_any_element()
     }
@@ -312,7 +277,7 @@ impl Render for ThemeDialog {
                             .text_size(px(11.))
                             .line_height(px(17.875))
                             .text_color(content(0.45))
-                            .child("See-through and diff colors follow Settings › Appearance."),
+                            .child("Glass and diff colors follow Settings › Appearance."),
                     ),
             )
     }

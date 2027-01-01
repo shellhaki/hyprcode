@@ -13,9 +13,9 @@ mod pages;
 mod preferences;
 mod skill_document;
 mod theme_tiles;
-pub(crate) use glass_themes::{GLASS_THEMES, custom};
+pub(crate) use glass_themes::GLASS_THEMES;
 pub(crate) use glass_themes::{hex, mix};
-pub(crate) use theme_tiles::{OWN_COLOR, theme_tile};
+pub(crate) use theme_tiles::theme_tile;
 pub(crate) mod widgets;
 
 pub(crate) use keymap::apply as apply_keybindings;
@@ -144,45 +144,35 @@ pub(crate) enum SettingsEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SliderKind {
-    SeeThrough,
     BackgroundEmpty,
     BackgroundSession,
 }
 impl SliderKind {
     fn id(self) -> &'static str {
         match self {
-            SliderKind::SeeThrough => "see-through",
             SliderKind::BackgroundEmpty => "background-empty",
             SliderKind::BackgroundSession => "background-session",
         }
     }
     fn label(self) -> &'static str {
         match self {
-            SliderKind::SeeThrough => "See-through",
             SliderKind::BackgroundEmpty => "Empty chat background visibility",
             SliderKind::BackgroundSession => "Session background visibility",
         }
     }
     fn range(self) -> (u32, u32) {
         match self {
-            SliderKind::SeeThrough => (0, 50),
             SliderKind::BackgroundEmpty | SliderKind::BackgroundSession => (5, 65),
         }
     }
-    fn get(self, p: &Preferences, light: bool) -> u32 {
+    fn get(self, p: &Preferences) -> u32 {
         match self {
-            SliderKind::SeeThrough => p.glass_theme(None, light).clear_percent(),
             SliderKind::BackgroundEmpty => p.chat_background_empty,
             SliderKind::BackgroundSession => p.chat_background_session,
         }
     }
-    fn set(self, p: &mut Preferences, value: u32, light: bool) {
+    fn set(self, p: &mut Preferences, value: u32) {
         match self {
-            SliderKind::SeeThrough => {
-                // Stop where text on this theme would become hard to read.
-                let theme = p.glass_theme(None, light).see_through(value);
-                p.glass_clear = Some(theme.clear_percent());
-            }
             SliderKind::BackgroundEmpty => p.chat_background_empty = value,
             SliderKind::BackgroundSession => p.chat_background_session = value,
         }
@@ -250,7 +240,6 @@ pub(crate) struct SettingsView {
     accent_custom: Entity<Input>,
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
-    theme_color: Option<pages::ThemeColor>,
     mobile: pages::MobileState,
     _subscriptions: Vec<Subscription>,
 }
@@ -401,7 +390,6 @@ impl SettingsView {
             accent_custom,
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
-            theme_color: None,
             mobile: pages::MobileState::default(),
             _subscriptions: subscriptions,
         };
@@ -541,7 +529,6 @@ impl SettingsView {
     }
     fn restore_defaults(&mut self, cx: &mut Context<Self>) {
         self.accent_custom_open = false;
-        self.theme_color = None;
         self.update(cx, |p| p.restore_appearance());
         cx.emit(SettingsEvent::Lanes(true));
     }

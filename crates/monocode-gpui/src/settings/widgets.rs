@@ -478,8 +478,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (min, max) = kind.range();
-        let light = self.prefs.light_mode(cx);
-        let value = kind.get(&self.prefs, light);
+        let value = kind.get(&self.prefs);
         let fraction = if max > min {
             (value.saturating_sub(min)) as f32 / (max - min) as f32
         } else {
@@ -554,9 +553,8 @@ impl SettingsView {
         let travel = (bounds.size.width.as_f32() - 12.).max(1.);
         let fraction = ((x - bounds.left()).as_f32() - 6.).clamp(0., travel) / travel;
         let value = min + ((max - min) as f32 * fraction).round() as u32;
-        let light = self.prefs.light_mode(cx);
-        if kind.get(&self.prefs, light) != value {
-            self.update(cx, |p| kind.set(p, value, light));
+        if kind.get(&self.prefs) != value {
+            self.update(cx, |p| kind.set(p, value));
         }
     }
 

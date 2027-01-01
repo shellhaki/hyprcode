@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::glass_themes::{GlassTheme, find as find_glass_theme};
 
 /// What dark and light mode open with.
-const DARK_THEME: &str = "black";
+const DARK_THEME: &str = "grey";
 const LIGHT_THEME: &str = "white";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,11 +40,11 @@ pub(crate) struct Preferences {
     pub terminal_placement: String,
     // Appearance
     pub theme: String,
-    /// The themes dark and light mode show: an id from `GLASS_THEMES`, or a
-    /// picked color as `#rrggbb`.
+    /// The themes dark and light mode show: ids from `GLASS_THEMES`.
     pub glass_dark: String,
     pub glass_light: String,
-    /// How much of the desktop shows, in percent; `None` is the theme's own.
+    /// Zero is a solid window, `None` is glass. It was once a percentage, so
+    /// any other number means glass too.
     pub glass_clear: Option<u32>,
     pub wayland_window_decorations: bool,
     // Retain the legacy inset-only key when reading and saving preferences.
@@ -243,19 +243,36 @@ impl Preferences {
     }
 
     /// The theme on screen: the project's own, or the one saved for the mode.
-    /// A name or color that can't be read falls back to Black or White.
+    /// An id that is gone falls back to Grey or White.
     pub(crate) fn glass_theme(&self, project: Option<&str>, light: bool) -> GlassTheme {
         let theme = project
             .and_then(find_glass_theme)
             .or_else(|| find_glass_theme(self.saved_theme(light)))
             .expect("the fallback themes are built in");
-        match self.glass_clear {
-            Some(percent) => theme.see_through(percent),
-            None => theme,
+        if self.glass_on() {
+            theme
+        } else {
+            theme.see_through(0)
         }
     }
+    /// Whether the desktop shows through the window.
+    pub(crate) fn glass_on(&self) -> bool {
+        self.glass_clear != Some(0)
+    }
+    pub(crate) fn set_glass(&mut self, on: bool) {
+        self.glass_clear = (!on).then_some(0);
+    }
+    /// Follows the system's light and dark mode, or keeps what it shows now.
+    pub(crate) fn follow_system(&mut self, on: bool, light: bool) {
+        self.theme = match (on, light) {
+            (true, _) => "system",
+            (false, true) => "light",
+            (false, false) => "dark",
+        }
+        .into();
+    }
 
-    /// Saves a theme id or `#rrggbb` for dark or light mode, whichever it fits,
+    /// Saves a theme id for dark or light mode, whichever it fits,
     /// and shows it. System keeps following the OS.
     pub(crate) fn pick_theme(&mut self, saved: String) {
         let Some(theme) = find_glass_theme(&saved) else {
@@ -430,7 +447,6 @@ mod decoration_tests {
 
 #[cfg(test)]
 mod glass_tests {
-    use super::super::glass_themes::custom;
     use super::*;
 
     fn built_in(id: &str) -> GlassTheme {
@@ -438,11 +454,11 @@ mod glass_tests {
     }
 
     #[test]
-    fn settings_from_before_the_glass_themes_open_in_black() {
+    fn settings_from_before_the_glass_themes_open_in_grey() {
         let saved = r##"{"theme":"dark","workspace_theme":"harbor","theme_hue":217,
             "theme_saturation":37,"sidebar_opacity":60,"accent_color":"#ffffff"}"##;
         let preferences: Preferences = serde_json::from_str(saved).unwrap();
-        assert_eq!(preferences.glass_theme(None, false), built_in("black"));
+        assert_eq!(preferences.glass_theme(None, false), built_in("grey"));
         assert_eq!(preferences.glass_theme(None, true), built_in("white"));
         assert_eq!(preferences.accent_color.as_deref(), Some("#ffffff"));
     }
@@ -450,9 +466,8 @@ mod glass_tests {
     #[test]
     fn a_picked_theme_survives_a_restart_and_restore_defaults_clears_it() {
         let picked = Preferences {
-            glass_dark: "purple".into(),
-            glass_light: "#fff6b0".into(),
-            glass_clear: Some(10),
+            glass_dark: "black".into(),
+            glass_clear: Some(0),
             ..Default::default()
         };
         let saved = serde_json::to_string(&picked).unwrap();
@@ -460,11 +475,7 @@ mod glass_tests {
         assert_eq!(opened, picked);
         assert_eq!(
             opened.glass_theme(None, false),
-            built_in("purple").see_through(10)
-        );
-        assert_eq!(
-            opened.glass_theme(None, true),
-            custom(0xfff6b0).see_through(10)
+            built_in("black").see_through(0)
         );
         opened.restore_appearance();
         assert_eq!(opened, Preferences::default());
@@ -472,27 +483,40 @@ mod glass_tests {
 
     #[test]
     fn a_broken_choice_falls_back() {
-        for broken in ["", "harbor", "#12", "#gggggg", "123456", "#+12345", "#ééé"] {
+        for broken in ["", "harbor", "purple", "#fff6b0"] {
             let preferences = Preferences {
                 glass_dark: broken.into(),
                 glass_light: broken.into(),
                 ..Default::default()
             };
-            assert_eq!(preferences.glass_theme(None, false), built_in("black"));
+            assert_eq!(preferences.glass_theme(None, false), built_in("grey"));
             assert_eq!(preferences.glass_theme(None, true), built_in("white"));
         }
+    }
+
+    #[test]
+    fn glass_is_on_or_off() {
+        let mut preferences = Preferences::default();
+        assert!(preferences.glass_on());
+        preferences.set_glass(false);
+        assert_eq!(preferences.glass_theme(None, false).tint, 1.);
+        preferences.set_glass(true);
+        assert_eq!(preferences.glass_theme(None, false), built_in("grey"));
+        // Saved by the old slider.
+        preferences.glass_clear = Some(25);
+        assert_eq!(preferences.glass_theme(None, false), built_in("grey"));
     }
 
     #[test]
     fn a_project_theme_replaces_the_app_theme() {
         let preferences = Preferences::default();
         assert_eq!(
-            preferences.glass_theme(Some("clear-blue"), false),
-            built_in("clear-blue")
+            preferences.glass_theme(Some("black"), false),
+            built_in("black")
         );
         assert_eq!(
             preferences.glass_theme(Some("gone"), false),
-            built_in("black")
+            built_in("grey")
         );
     }
 }

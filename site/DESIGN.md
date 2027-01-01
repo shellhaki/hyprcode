@@ -21,17 +21,13 @@ Each theme is tinted glass over a blurred desktop. "Tint" is how much of the gla
 
 | Theme | Glass | Tint | Text | Quiet text | Buttons |
 | --- | --- | --- | --- | --- | --- |
-| Clear Blue | `#d3e9fc` | 72% | `#0b2036` | `#203e58` | `#0b66d8` |
-| Black (default) | `#090b0e` | 80% | `#f1f4f8` | `#c5ccd5` | `#6cb2ff` |
-| Grey | `#282b30` | 80% | `#f2f3f5` | `#d0d3d8` | `#b9c2ce` |
-| Red | `#3a0f16` | 80% | `#fff0f1` | `#eccace` | `#ff8d95` |
-| Purple | `#25163f` | 80% | `#f6f1ff` | `#d8cbee` | `#bd9bff` |
+| Black | `#090b0e` | 80% | `#f1f4f8` | `#c5ccd5` | `#6cb2ff` |
+| Grey (default) | `#282b30` | 80% | `#f2f3f5` | `#d0d3d8` | `#b9c2ce` |
 | White | `#ffffff` | 76% | `#14181d` | `#3a424c` | `#14181d` |
 
-**Your colour:** one colour picker makes a full theme. The user can also change how
-see-through any theme is. Quiet text must keep at least 4.5:1 contrast over both a
-pure black and a pure white desktop. If it would not, adjust lightness, then raise
-the tint. The working formula is `custom()` in `site/proposal/index.html`.
+On 2027-01-01 the owner cut the themes to these three, with one switch that turns glass
+on or off. Quiet text must keep at least 4.5:1 contrast over both a pure black and a pure
+white desktop.
 
 Where a system cannot blur the desktop, or the user asks for less transparency, use the glass colour as solid.
 

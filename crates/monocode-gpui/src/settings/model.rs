@@ -99,9 +99,7 @@ impl Section {
                 "The build you are running, how HyprCode reaches you, and the panels it shows."
             }
             Section::Connections => "Connect your machines and run agents remotely through SSH.",
-            Section::Appearance => {
-                "Theme, tint, translucency, workspace layout, and conversation backgrounds."
-            }
+            Section::Appearance => "Theme, glass, workspace layout and chat background.",
             Section::Keybindings => {
                 "Every shortcut the workspace handles, from the app menu and the key handler."
             }
@@ -293,19 +291,19 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "theme",
         Section::Appearance,
         "Theme",
-        "dark light system appearance mode",
+        "color colour dark light black grey gray white background appearance",
+    ),
+    (
+        "follow-system",
+        Section::Appearance,
+        "Follow the system",
+        "theme dark light system automatic day night mode",
     ),
     (
         "wayland-window-decorations",
         Section::Appearance,
         "Wayland window decorations",
         "wayland linux compositor title bar titlebar border decorations minimize maximize close",
-    ),
-    (
-        "color-theme",
-        Section::Appearance,
-        "Color theme",
-        "theme color colour glass tint background custom clear blue black grey gray red purple white",
     ),
     (
         "accent-color",
@@ -320,10 +318,10 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "colorblind color blind accessibility added removed red green blue orange high contrast changes",
     ),
     (
-        "see-through",
+        "glass",
         Section::Appearance,
-        "See-through",
-        "glass translucent transparency transparent opacity vibrancy blur",
+        "Glass",
+        "see-through solid translucent transparency transparent opacity vibrancy blur",
     ),
     (
         "inset-layout",
@@ -630,16 +628,16 @@ mod tests {
     fn rows_win_their_own_name_and_shared_appearance_rows_are_searchable() {
         let results = search("theme", "Wayland");
         assert_eq!(results[0].setting, Some("theme"));
-        assert_eq!(results[1].setting, Some("color-theme"));
+        assert_eq!(results[1].setting, Some("follow-system"));
         assert!(
             search("transparency", "Wayland")
                 .iter()
-                .any(|r| r.setting == Some("see-through"))
+                .any(|r| r.setting == Some("glass"))
         );
         assert!(
-            search("clear blue", "Wayland")
+            search("grey", "Wayland")
                 .iter()
-                .any(|r| r.setting == Some("color-theme"))
+                .any(|r| r.setting == Some("theme"))
         );
         let pages = search("archive", "Wayland");
         assert!(

@@ -873,7 +873,7 @@ mod tests {
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let light = visual.debug_bounds("settings-theme-light").unwrap();
+        let light = visual.debug_bounds("theme-white").unwrap();
         visual.simulate_click(light.center(), Default::default());
         visual.run_until_parked();
         window
@@ -888,7 +888,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let dark = visual.debug_bounds("settings-theme-dark").unwrap();
+        let dark = visual.debug_bounds("theme-black").unwrap();
         visual.simulate_click(dark.center(), Default::default());
         visual.run_until_parked();
     }
@@ -908,7 +908,7 @@ mod tests {
                     .entry(project)
                     .or_default()
                     .theme = Some(monocode_core::project_appearance::ProjectTheme {
-                    glass: Some("red".into()),
+                    glass: Some("grey".into()),
                     ..Default::default()
                 });
                 shell.open_settings(Section::Appearance, w, cx)
@@ -944,9 +944,9 @@ mod tests {
             );
             assert_eq!(crate::theme::is_light(), theme.light, "{id}");
         }
-        assert_eq!(saved(visual), state("light", "purple", "white"));
+        assert_eq!(saved(visual), state("light", "black", "white"));
 
-        // The clicked tile has the focus: back one is Purple.
+        // The clicked tile has the focus: back one is Black.
         visual.simulate_keystrokes("shift-tab enter");
         // A button is pressed when the key comes back up.
         gpui::AnyWindowHandle::from(window)
@@ -960,28 +960,20 @@ mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        assert_eq!(saved(visual), state("dark", "purple", "white"));
+        assert_eq!(saved(visual), state("dark", "black", "white"));
 
-        // System keeps following the OS and has a row for each.
-        click("settings-theme-system", visual);
-        assert!(visual.debug_bounds("theme-purple").is_none());
-        click("theme-day-clear-blue", visual);
-        click("theme-night-grey", visual);
-        assert_eq!(saved(visual), state("system", "grey", "clear-blue"));
-        assert!(visual.debug_bounds("theme-day-grey").is_none());
-
-        // Your color opens the picker; the day row keeps it light.
-        click("theme-day-custom", visual);
-        assert!(visual.debug_bounds("mono-custom-color-picker").is_some());
-        let (theme, dark, light) = saved(visual);
-        assert_eq!((theme.as_str(), dark.as_str()), ("system", "grey"));
-        assert!(light.starts_with('#'));
-        click("theme-day-white", visual);
-        assert!(visual.debug_bounds("mono-custom-color-picker").is_none());
+        // White is the day theme, so only the dark one is left to pick.
+        click("settings-toggle-follow-system", visual);
+        assert!(visual.debug_bounds("theme-white").is_none());
+        click("theme-grey", visual);
+        assert_eq!(saved(visual), state("system", "grey", "white"));
+        click("settings-toggle-follow-system", visual);
+        assert!(["dark", "light"].contains(&saved(visual).0.as_str()));
+        assert!(visual.debug_bounds("theme-white").is_some());
     }
 
     #[gpui::test]
-    fn the_see_through_slider_stops_where_text_would_fade(cx: &mut TestAppContext) {
+    fn the_glass_switch_makes_the_window_solid(cx: &mut TestAppContext) {
         if !crate::theme::GLASS_PLATFORM {
             return;
         }
@@ -993,29 +985,19 @@ mod tests {
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let track = visual.debug_bounds("settings-slider-see-through").unwrap();
-        let clear = |visual: &mut gpui::VisualTestContext| {
+        assert!(crate::theme::window_glass());
+        for glass in [false, true] {
+            let switch = visual.debug_bounds("settings-toggle-glass").unwrap();
+            visual.simulate_click(switch.center(), Default::default());
+            visual.run_until_parked();
+            assert_eq!(crate::theme::window_glass(), glass);
             window
                 .update(visual, |shell, _, _| {
-                    shell.workspace.preferences.glass_clear
+                    assert_eq!(shell.workspace.preferences.glass_on(), glass);
+                    assert_eq!(shell.window_look.unwrap().0, glass);
                 })
-                .unwrap()
-        };
-        assert_eq!(clear(visual), None);
-        visual.simulate_click(
-            track.right_center() - gpui::point(px(1.), px(0.)),
-            Default::default(),
-        );
-        visual.run_until_parked();
-        let most = clear(visual).unwrap();
-        assert!((20..50).contains(&most), "{most}");
-        visual.simulate_click(
-            track.origin + gpui::point(px(1.), px(6.)),
-            Default::default(),
-        );
-        visual.run_until_parked();
-        assert_eq!(clear(visual), Some(0));
-        assert!(!crate::theme::window_glass());
+                .unwrap();
+        }
     }
 
     #[gpui::test]
@@ -1042,7 +1024,7 @@ mod tests {
                 })
                 .unwrap()
         };
-        for (id, _, _) in crate::settings::GLASS_THEMES {
+        for (id, ..) in crate::settings::GLASS_THEMES {
             window
                 .update(visual, |shell, _, _| {
                     shell.workspace.preferences.pick_theme(id.into())
@@ -1066,12 +1048,9 @@ mod tests {
                 .unwrap();
             assert!(!glass, "the window behind is solid too");
         }
-        // The slider is off, and the saved choice stays.
-        let track = visual.debug_bounds("settings-slider-see-through").unwrap();
-        visual.simulate_click(
-            track.origin + gpui::point(px(1.), px(6.)),
-            Default::default(),
-        );
+        // The switch is off, and the saved choice stays.
+        let switch = visual.debug_bounds("settings-toggle-glass").unwrap();
+        visual.simulate_click(switch.center(), Default::default());
         visual.run_until_parked();
         assert_eq!(clear(visual), None);
         set(false, visual);
